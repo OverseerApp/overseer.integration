@@ -14,7 +14,7 @@ public interface IMachineConfigurationProvider<TMachine>
   where TMachine : Machine, new()
 {
   /// <summary>
-  /// When the user add a new machine the system will call this method to allow the provider to configure the machine.
+  /// When the user adds a new machine, the system will call this method to allow the provider to configure the machine.
   /// This should be used to configure the tools and set any other machine specific information that may be collected
   /// from the machine.
   /// </summary>

@@ -28,25 +28,25 @@ public class CustomMachine : Machine
   [MachineProperty(displayName: "API Key", isSensitive: true, isRequired: true)]
   public string ApiKey
   {
-    get => Properties.GetValueOrDefault("ApiKey");
+    get => Properties.TryGetValue("ApiKey", out var value) ? value?.ToString() : null;
     set => Properties["ApiKey"] = value;
   }
 
-  /// This property is collected when adding the printer to Overseer, but now on the machine edit screen.
+  /// This property is collected when adding the printer to Overseer, but is not shown on the machine edit screen.
   /// Available options are "Both", "SetupOnly", and "UpdateOnly"
   [MachineProperty(displayName: "Hostname", displayType: MachinePropertyDisplayType.SetupOnly)]
   public string Hostname
   {
-    get => GetProperty(nameof(Hostname));
-    set => SetProperty(nameof(Hostname));
+    get => GetProperty<string>(nameof(Hostname));
+    set => SetProperty<string>(nameof(Hostname));
   }
 
   /// This property is persisted with the machine, but won't be displayed to the user
   [MachineProperty(isIgnored: true)]
   public string PersistedProperty
   {
-    get => GetProperty(nameof(PersistedProperty));
-    set => SetProperty(nameof(PersistedProperty));
+    get => GetProperty<string>(nameof(PersistedProperty));
+    set => SetProperty<string>(nameof(PersistedProperty));
   }
 
   /// This is an example of how the metadata can be applied to properties available on the base
@@ -91,7 +91,7 @@ using Overseer.Server.Integration.Machines;
 
 public class CustomMachineConfigurationProvider(ICustomApiClient customApiClient) : IMachineConfigurationProvider<CustomMachine>
 {
-  async Task<CustomMachine> Configure(Machine machine) {
+  public async Task<CustomMachine> Configure(Machine machine) {
     var machineInfo = await customApiClient.GetMachineInfo();
 
     return new CustomMachine {
@@ -102,7 +102,7 @@ public class CustomMachineConfigurationProvider(ICustomApiClient customApiClient
       SortIndex = machine.SortIndex,
       Properties = machine.Properties,
       //...set tools, webcam, etc. from the machine info
-    }
+    };
   }
 }
 ```
@@ -117,7 +117,7 @@ using Overseer.Server.Integration.Machines;
 
 public class CustomMachineProvider(ICustomApiClient customApiClient) : IMachineProvider<CustomMachine>
 {
-  private System.Timers.Timer _timer;
+  private System.Timers.Timer? _timer;
 
   // This event handler is how status updates are sent to Overseer
   public event EventHandler<MachineStatusEventArgs> StatusUpdated;
@@ -188,10 +188,10 @@ public class CustomMachinePluginConfiguration : IPluginConfiguration
     // register any dependencies for your provider
     services.AddTransient<ICustomApiClient, CustomApiClient>();
 
-    // This is a short lived service and is only used for creating and updating machine through the UI
+    // This is a short-lived service and is only used for creating and updating machine through the UI
     services.AddTransient<IMachineConfigurationProvider<CustomMachine>, CustomMachineConfigurationProvider>();
 
-    // This is a longed lived service and is used for receiving statuses from and sending commands to the machine
+    // This is a long-lived service and is used for receiving statuses from and sending commands to the machine
     // DI will be used to create the instance so any dependencies are provided
     // but Overseer will hold on to an instance of this as long as there is an enabled machine configured for the provider
     services.AddTransient<IMachineProvider<CustomMachine>, CustomMachineProvider>();

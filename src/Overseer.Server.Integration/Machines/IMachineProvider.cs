@@ -25,8 +25,8 @@ public interface IMachineProvider
   /// <summary>
   /// Called by the server to start the provider
   ///
-  /// The instance create to monitoring the machine will be long lived and can be used to maintain any state related to the machine,
-  /// such as the current job status, tool information, etc. This instance will be passed to the provider on each call to Start,
+  /// The instance created to monitor the machine is long-lived and can be used to maintain any state related to the machine,
+  /// such as the current job status, tool information, etc. This same instance will be passed to the provider on each call to Start,
   /// so it can be used to maintain state across multiple calls to Start and Stop.
   /// </summary>
   /// <param name="interval">The polling interval in milliseconds</param>
