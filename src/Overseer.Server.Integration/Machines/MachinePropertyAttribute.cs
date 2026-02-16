@@ -50,4 +50,10 @@ public class MachinePropertyAttribute(
   /// such as internal identifiers or metadata.
   /// </remarks>
   public bool IsIgnored { get; } = isIgnored;
+
+  /// <summary>
+  /// If provided, will be used by the client to display a dropdown or similar UI element to allow the user to select from a predefined list of
+  /// options for this property.
+  /// </summary>
+  public List<string>? Options { get; set; }
 }

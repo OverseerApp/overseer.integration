@@ -36,7 +36,7 @@ public record Machine
   /// If not specified, the client should assume a default orientation.
   /// </summary>
   [JsonConverter(typeof(JsonStringEnumConverter))]
-  public virtual MachineWebcamOrientation? WebcamOrientation { get; set; }
+  public virtual MachineWebcamOrientation? WebcamOrientation { get; set; } = MachineWebcamOrientation.Default;
 
   /// <summary>
   /// The tools available on the machine, Currently supports "Heater" and "Extruder" tool types.

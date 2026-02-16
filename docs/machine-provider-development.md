@@ -48,15 +48,43 @@ public class CustomMachine : Machine
     get => GetProperty(nameof(PersistedProperty));
     set => SetProperty(nameof(PersistedProperty));
   }
+
+  /// This is an example of how the metadata can be applied to properties available on the base
+  /// Examples of why something like this may be wanted
+  /// - The orientation can be gather from the machine during initial configuration, but you want to provide the user a way to change it later
+  /// - Machines with built in webcams are less likely to need orientation support, so you could override it and set isIgnored to hide it from the user.
+  [MachineProperty(
+    displayType: MachinePropertyDisplayType.UpdateOnly
+  )]
+  public override MachineWebcamOrientation? WebcamOrientation
+  {
+    get => base.WebcamOrientation;
+    set => base.WebcamOrientation = value;
+  }
 }
 ```
+
+#### Working with the Properties Dictionary
+
+The `Properties` dictionary on the base `Machine` class is the persistent storage for all custom machine data. When creating a derived machine class:
+
+1. **Always wrap the Properties dictionary** — Don't create standalone properties; they won't be persisted
+2. **Use consistent keys** — The dictionary key should match your property name for clarity
+3. **Handle type conversions** — Convert values appropriately when reading from the dictionary
+4. **Provide defaults** — Return sensible defaults when a property hasn't been set
 
 > **Important:** Custom properties should wrap the `Properties` dictionary from the base `Machine` class. This ensures that property values are properly persisted, retrieved, and displayed by the Overseer system. The `Machine` class contains methods to help with managing the property wrappers.
 > However, it's perfectly acceptable to interact with the `Properties` dictionary directly as well.
 
+> The example above demonstrates how an ignored property can persist data while remaining hidden from the user. This is primarily a convenience for the plugin developer. The same result can be achieved by accessing the `Properties` dictionary directly.
+
 ### 2) Implement the `IMachineConfigurationProvider<TMachine>` interface
 
-Create a class that implements `IMachineConfigurationProvider<TMachine>` where `TMachine` is a strongly-typed machine class derived from or compatible with the `Machine` type:
+Create a class that implements `IMachineConfigurationProvider<TMachine>` where `TMachine` is a strongly-typed machine class derived from or compatible with the `Machine` type.
+This class serves two primary purposes:
+
+1. **Type conversion** — Convert the base `Machine` instance to your strongly-typed machine implementation.
+2. **Configuration** — Configure the machine based on information retrieved from the actual machine (e.g., capabilities, settings, etc.).
 
 ```csharp
 using Overseer.Server.Integration.Machines;
@@ -73,7 +101,7 @@ public class CustomMachineConfigurationProvider(ICustomApiClient customApiClient
       Disabled = machine.Disabled,
       SortIndex = machine.SortIndex,
       Properties = machine.Properties,
-      //...set tools, webcam, etc.
+      //...set tools, webcam, etc. from the machine info
     }
   }
 }
@@ -111,7 +139,8 @@ public class CustomMachineProvider(ICustomApiClient customApiClient) : IMachineP
     return customApiClient.Cancel();
   }
 
-  public void Start(int interval, CustomMachine machine)
+  public void Start<TMachine>(int interval, TMachine machine)
+    where TMachine : Machine, new()
   {
     // It's recommended to capture the machine instance
     Machine = machine;
@@ -182,43 +211,6 @@ Machines support the following optional features:
 - **Webcam Orientation**: Use `WebcamOrientation` to rotate the webcam feed if needed.
 - **Tools**: A machine can have multiple tools (e.g., extruders, spindles) defined using the `MachineTool` class.
 - **Custom Properties**: The base `Machine` class provides a `Properties` dictionary for storing machine-specific data. Custom machine implementations should expose strongly-typed properties that wrap this dictionary using get/set accessors. Use `MachinePropertyAttribute` to control UI display.
-
-### Working with the Properties Dictionary
-
-The `Properties` dictionary on the base `Machine` class is the persistent storage for all custom machine data. When creating a derived machine class:
-
-1. **Always wrap the Properties dictionary** — Don't create standalone properties; they won't be persisted
-2. **Use consistent keys** — The dictionary key should match your property name for clarity
-3. **Handle type conversions** — Convert values appropriately when reading from the dictionary
-4. **Provide defaults** — Return sensible defaults when a property hasn't been set
-
-Example with different property types:
-
-```csharp
-public class CustomMachine : Machine
-{
-  [MachineProperty(DisplayName = "API Key", DisplayType = MachinePropertyDisplayType.SetupOnly)]
-  public string ApiKey
-  {
-    get => Properties.TryGetValue(nameof(ApiKey), out var value) ? value?.ToString() ?? string.Empty : string.Empty;
-    set => Properties[nameof(ApiKey)] = value;
-  }
-
-  [MachineProperty(DisplayName = "Port Number")]
-  public int Port
-  {
-    get => Properties.TryGetValue(nameof(Port), out var value) && int.TryParse(value?.ToString(), out var port) ? port : 8080;
-    set => Properties[nameof(Port)] = value;
-  }
-
-  [MachineProperty(DisplayName = "Enable SSL")]
-  public bool EnableSsl
-  {
-    get => Properties.TryGetValue(nameof(EnableSsl), out var value) && bool.TryParse(value?.ToString(), out var enabled) && enabled;
-    set => Properties[nameof(EnableSsl)] = value;
-  }
-}
-```
 
 ---
 
