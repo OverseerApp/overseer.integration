@@ -22,36 +22,92 @@ Create a derived machine class with properties that wrap the base `Properties` d
 
 ```csharp
 // CustomMachine.cs
+[MachineType("Custom")]
 public class CustomMachine : Machine
 {
-  public override string MachineType => "Custom";
-
-  [MachineProperty(DisplayName = "API Key")]
+  [MachineProperty(displayName: "API Key", isSensitive: true, isRequired: true)]
   public string ApiKey
   {
-    get => Properties.GetValueOrDefault("ApiKey");
+    get => Properties.TryGetValue("ApiKey", out var value) ? value?.ToString() : null;
     set => Properties["ApiKey"] = value;
   }
 
-  [MachineProperty(DisplayName = "Hostname", DisplayType = MachinePropertyDisplayType.SetupOnly)]
+  /// This property is collected when adding the printer to Overseer, but is not shown on the machine edit screen.
+  /// Available options are "Both", "SetupOnly", and "UpdateOnly"
+  [MachineProperty(displayName: "Hostname", displayType: MachinePropertyDisplayType.SetupOnly)]
   public string Hostname
   {
-    get => Properties.GetValueOrDefault("Hostname", out var value);
-    set => Properties["Hostname"] = value;
+    get => GetProperty<string>(nameof(Hostname));
+    set => SetProperty<string>(nameof(Hostname));
   }
 
-  [MachineProperty(IsIgnored = true)] // not show on client
+  /// This property is persisted with the machine, but won't be displayed to the user
+  [MachineProperty(isIgnored: true)]
   public string PersistedProperty
   {
-    get => Properties.GetValueOrDefault("PersistedProperty", out var value);
-    set => Properties["PersistedProperty"] = value;
+    get => GetProperty<string>(nameof(PersistedProperty));
+    set => SetProperty<string>(nameof(PersistedProperty));
+  }
+
+  /// This is an example of how the metadata can be applied to properties available on the base
+  /// Examples of why something like this may be wanted
+  /// - The orientation can be gather from the machine during initial configuration, but you want to provide the user a way to change it later
+  /// - Machines with built in webcams are less likely to need orientation support, so you could override it and set isIgnored to hide it from the user.
+  [MachineProperty(
+    displayType: MachinePropertyDisplayType.UpdateOnly
+  )]
+  public override MachineWebcamOrientation? WebcamOrientation
+  {
+    get => base.WebcamOrientation;
+    set => base.WebcamOrientation = value;
   }
 }
 ```
 
-> **Important:** Custom properties should wrap the `Properties` dictionary from the base `Machine` class. This ensures that property values are properly persisted, retrieved, and displayed by the Overseer system.
+#### Working with the Properties Dictionary
 
-### 2) Implement the `IMachineProvider<TMachine>` interface
+The `Properties` dictionary on the base `Machine` class is the persistent storage for all custom machine data. When creating a derived machine class:
+
+1. **Always wrap the Properties dictionary** — Don't create standalone properties; they won't be persisted
+2. **Use consistent keys** — The dictionary key should match your property name for clarity
+3. **Handle type conversions** — Convert values appropriately when reading from the dictionary
+4. **Provide defaults** — Return sensible defaults when a property hasn't been set
+
+> **Important:** Custom properties should wrap the `Properties` dictionary from the base `Machine` class. This ensures that property values are properly persisted, retrieved, and displayed by the Overseer system. The `Machine` class contains methods to help with managing the property wrappers.
+> However, it's perfectly acceptable to interact with the `Properties` dictionary directly as well.
+
+> The example above demonstrates how an ignored property can persist data while remaining hidden from the user. This is primarily a convenience for the plugin developer. The same result can be achieved by accessing the `Properties` dictionary directly.
+
+### 2) Implement the `IMachineConfigurationProvider<TMachine>` interface
+
+Create a class that implements `IMachineConfigurationProvider<TMachine>` where `TMachine` is a strongly-typed machine class derived from or compatible with the `Machine` type.
+This class serves two primary purposes:
+
+1. **Type conversion** — Convert the base `Machine` instance to your strongly-typed machine implementation.
+2. **Configuration** — Configure the machine based on information retrieved from the actual machine (e.g., capabilities, settings, etc.).
+
+```csharp
+using Overseer.Server.Integration.Machines;
+
+public class CustomMachineConfigurationProvider(ICustomApiClient customApiClient) : IMachineConfigurationProvider<CustomMachine>
+{
+  public async Task<CustomMachine> Configure(Machine machine) {
+    var machineInfo = await customApiClient.GetMachineInfo();
+
+    return new CustomMachine {
+      // if creating a new instance make sure to provide the providers that will be set by Overseer
+      Name = machine.Name,
+      MachineType = machine.MachineType,
+      Disabled = machine.Disabled,
+      SortIndex = machine.SortIndex,
+      Properties = machine.Properties,
+      //...set tools, webcam, etc. from the machine info
+    };
+  }
+}
+```
+
+### 3) Implement the `IMachineProvider<TMachine>` interface
 
 Create a class that implements `IMachineProvider<TMachine>` where `TMachine` is a strongly-typed machine class derived from or compatible with the `Machine` type:
 
@@ -59,47 +115,36 @@ Create a class that implements `IMachineProvider<TMachine>` where `TMachine` is 
 // CustomMachineProvider.cs
 using Overseer.Server.Integration.Machines;
 
-public class CustomMachineProvider(Machine machine, ICustomApiClient customApiClient) : IMachineProvider<CustomMachine>
+public class CustomMachineProvider(ICustomApiClient customApiClient) : IMachineProvider<CustomMachine>
 {
-  private System.Timers.Timer _timer;
+  private System.Timers.Timer? _timer;
 
   // This event handler is how status updates are sent to Overseer
   public event EventHandler<MachineStatusEventArgs> StatusUpdated;
 
-  // The name of the machine
-  public string MachineType => "Custom";
-
-  // The
-  public CustomMachine Machine { get; set; } = machine;
+  private CustomMachine Machine { get; set; }
 
   public Task PauseJob()
   {
-    // Implement pause logic for Custom machines
-    return Task.CompletedTask;
+    return customApiClient.Pause();
   }
 
   public Task ResumeJob()
   {
-    // Implement resume logic for Custom machines
-    return Task.CompletedTask;
+    return customApiClient.Resume();
   }
 
   public Task CancelJob()
   {
-    // Implement cancel logic for Custom machines
-    return Task.CompletedTask;
+    return customApiClient.Cancel();
   }
 
-  public Task Configure(Machine machine)
+  public void Start<TMachine>(int interval, TMachine machine)
+    where TMachine : Machine, new()
   {
-    // This gets called after creation or updates to the machine by the user.
-    // Use this method to define/update the tools that are supported by the machine
+    // It's recommended to capture the machine instance
     Machine = machine;
-    return Task.CompletedTask;
-  }
 
-  public void Start(int interval)
-  {
     // Start monitoring the machine state.
     //
     // The interval parameter represents the polling rate in seconds.
@@ -127,7 +172,7 @@ public class CustomMachineProvider(Machine machine, ICustomApiClient customApiCl
 }
 ```
 
-### 3) Implement `IPluginConfiguration` to register services
+### 4) Implement `IPluginConfiguration` to register services
 
 Create a class that implements `IPluginConfiguration` to register your machine provider factory function:
 
@@ -136,26 +181,23 @@ Create a class that implements `IPluginConfiguration` to register your machine p
 using Microsoft.Extensions.DependencyInjection;
 using Overseer.Server.Integration;
 
-public class PluginConfiguration : IPluginConfiguration
+public class CustomMachinePluginConfiguration : IPluginConfiguration
 {
   public void ConfigureServices(IServiceCollection services)
   {
-
     // register any dependencies for your provider
     services.AddTransient<ICustomApiClient, CustomApiClient>();
 
-    // configure the factory function for your provider as a singleton
-    services.AddSingleton<MachineProviderFactory<CustomMachine, CustomMachineProvider>>(
-      (serviceProvider) =>
-      {
-        return machine => ActivatorUtilities.CreateInstance<CustomMachineProvider>(serviceProvider, machine);
-      }
-    );
+    // This is a short-lived service and is only used for creating and updating machine through the UI
+    services.AddTransient<IMachineConfigurationProvider<CustomMachine>, CustomMachineConfigurationProvider>();
+
+    // This is a long-lived service and is used for receiving statuses from and sending commands to the machine
+    // DI will be used to create the instance so any dependencies are provided
+    // but Overseer will hold on to an instance of this as long as there is an enabled machine configured for the provider
+    services.AddTransient<IMachineProvider<CustomMachine>, CustomMachineProvider>();
   }
 }
 ```
-
-> **Factory Function Requirement:** The provider registration must use a factory function to inject the machine instance at runtime. This allows Overseer to create provider instances with the appropriate machine context when needed.
 
 > Note: A user can have multiple machines of the same type, so design your provider to efficiently support multiple provider instances.
 
@@ -169,43 +211,6 @@ Machines support the following optional features:
 - **Webcam Orientation**: Use `WebcamOrientation` to rotate the webcam feed if needed.
 - **Tools**: A machine can have multiple tools (e.g., extruders, spindles) defined using the `MachineTool` class.
 - **Custom Properties**: The base `Machine` class provides a `Properties` dictionary for storing machine-specific data. Custom machine implementations should expose strongly-typed properties that wrap this dictionary using get/set accessors. Use `MachinePropertyAttribute` to control UI display.
-
-### Working with the Properties Dictionary
-
-The `Properties` dictionary on the base `Machine` class is the persistent storage for all custom machine data. When creating a derived machine class:
-
-1. **Always wrap the Properties dictionary** — Don't create standalone properties; they won't be persisted
-2. **Use consistent keys** — The dictionary key should match your property name for clarity
-3. **Handle type conversions** — Convert values appropriately when reading from the dictionary
-4. **Provide defaults** — Return sensible defaults when a property hasn't been set
-
-Example with different property types:
-
-```csharp
-public class CustomMachine : Machine
-{
-  [MachineProperty(DisplayName = "API Key", DisplayType = MachinePropertyDisplayType.SetupOnly)]
-  public string ApiKey
-  {
-    get => Properties.TryGetValue(nameof(ApiKey), out var value) ? value?.ToString() ?? string.Empty : string.Empty;
-    set => Properties[nameof(ApiKey)] = value;
-  }
-
-  [MachineProperty(DisplayName = "Port Number")]
-  public int Port
-  {
-    get => Properties.TryGetValue(nameof(Port), out var value) && int.TryParse(value?.ToString(), out var port) ? port : 8080;
-    set => Properties[nameof(Port)] = value;
-  }
-
-  [MachineProperty(DisplayName = "Enable SSL")]
-  public bool EnableSsl
-  {
-    get => Properties.TryGetValue(nameof(EnableSsl), out var value) && bool.TryParse(value?.ToString(), out var enabled) && enabled;
-    set => Properties[nameof(EnableSsl)] = value;
-  }
-}
-```
 
 ---
 
