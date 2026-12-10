@@ -1,4 +1,3 @@
-using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace Overseer.Server.Integration.Machines;
@@ -49,42 +48,32 @@ public record Machine
   public int SortIndex { get; set; }
 
   /// <summary>
-  /// A dictionary of custom properties for the machine. This can be used to store additional information about the machine that is not covered by
-  /// the other properties. The contents of this dictionary are up to the provider and client to define and interpret, but it can be used to store
-  /// things website url, ip address, passwords, or any other relevant information.
+  /// Custom properties for the machine. Use this to store information that is not covered by the other
+  /// properties, such as a website url, ip address, or password.
   /// </summary>
-  public virtual Dictionary<string, object> Properties { get; set; } = [];
+  /// <remarks>
+  /// Prefer <see cref="GetProperty{T}"/> and <see cref="SetProperty{T}(string, object)"/> over direct access so
+  /// values are converted consistently. Values are stored as JSON so a machine can cross a process boundary
+  /// without losing fidelity.
+  /// </remarks>
+  public MachinePropertyBag Properties { get; set; } = [];
 
-  public void SetProperty(string key, object? value)
+  public void SetProperty<T>(string key, T? value)
   {
-    if (value == null)
-    {
-      Properties.Remove(key);
-      return;
-    }
-
-    Properties[key] = value;
+    Properties.Set(key, value);
   }
 
-  public T? GetProperty<T>(string key)
+  /// <summary>
+  /// Overload kept for source compatibility with code that passes a boxed value. The value is serialized
+  /// to JSON before being stored.
+  /// </summary>
+  public void SetProperty(string key, object? value)
   {
-    if (Properties.TryGetValue(key, out var value))
-    {
-      if (value is T typedValue)
-      {
-        return typedValue;
-      }
+    Properties.Set(key, value);
+  }
 
-      if (value is JsonElement jsonElement)
-      {
-        var deserialized = jsonElement.Deserialize<T>();
-        if (deserialized is not null)
-        {
-          Properties[key] = deserialized;
-        }
-        return deserialized;
-      }
-    }
-    return default;
+  public T? GetProperty<T>(string key, T? defaultValue = default)
+  {
+    return Properties.Get(key, defaultValue);
   }
 }

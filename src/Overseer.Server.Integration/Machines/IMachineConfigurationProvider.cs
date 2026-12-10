@@ -1,22 +1,24 @@
 namespace Overseer.Server.Integration.Machines;
 
 /// <summary>
-/// The IMachineConfigurationProvider interface is responsible for configuring a machine when it is added to the system.
-/// This allows the provider to set up any necessary information about the machine, such as its tools, capabilities, and
-/// other relevant data that may be collected from the machine. The Configure method will be called by the server when a
-/// new machine is added, and it should return a fully configured instance of the machine that can be used by the
-/// IMachineProvider to manage the machine's status and operations.
+/// Configures a machine when it is added or updated through the UI.
 ///
-/// Instances of the IMachineConfigurationProvider are expected to be short-lived and only used during the configuration process of a machine.
-/// It will be instantiated and invoked when adding and updating machines.
+/// Implementations are short-lived: one is created for a single <see cref="ConfigureAsync"/> call.
+/// Use this to query the real machine for its capabilities (tools, heaters, webcams) and to return a
+/// fully populated machine.
 /// </summary>
-public interface IMachineConfigurationProvider<TMachine>
-  where TMachine : Machine, new()
+public interface IMachineConfigurationProvider
 {
   /// <summary>
-  /// When the user adds a new machine, the system will call this method to allow the provider to configure the machine.
-  /// This should be used to configure the tools and set any other machine specific information that may be collected
-  /// from the machine.
+  /// The machine type this configuration provider handles. Must match a
+  /// <see cref="MachineTypeAttribute.Name"/> provided by the same plugin.
   /// </summary>
-  Task<TMachine> Configure(Machine machine);
+  string MachineType { get; }
+
+  /// <summary>
+  /// Configures the machine, returning the updated machine. Throw
+  /// <see cref="Overseer.Server.Integration.Common.OverseerException"/> to surface a validation
+  /// message to the user.
+  /// </summary>
+  Task<Machine> ConfigureAsync(Machine machine, CancellationToken cancellationToken = default);
 }

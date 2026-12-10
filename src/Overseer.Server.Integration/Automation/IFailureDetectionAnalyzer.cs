@@ -1,22 +1,26 @@
 namespace Overseer.Server.Integration.Automation;
 
 /// <summary>
-/// Interface for analyzing failure detection from camera frames.
+/// Analyzes camera frames for print failures.
+///
+/// Implementations own their camera connection and any model state. Frames must never leave the
+/// implementation: <see cref="AnalyzeAsync"/> returns only a verdict, which keeps the analysis cheap
+/// to marshal across a process boundary.
 /// </summary>
-public interface IFailureDetectionAnalyzer
+public interface IFailureDetectionAnalyzer : IAsyncDisposable
 {
   /// <summary>
   /// Starts capturing frames from the given URL for analysis.
   /// </summary>
-  void Start(string url);
+  ValueTask StartAsync(string url, CancellationToken cancellationToken = default);
 
   /// <summary>
-  /// Stops the frame capturing process.
+  /// Stops the frame capturing process. Must be idempotent.
   /// </summary>
-  void Stop();
+  ValueTask StopAsync(CancellationToken cancellationToken = default);
 
   /// <summary>
-  /// Analyzes the latest frame for failure detection.
+  /// Analyzes the latest frame for failure detection. Returns null when no frame is available yet.
   /// </summary>
-  FailureDetectionAnalysisResult Analyze();
+  Task<FailureDetectionAnalysisResult?> AnalyzeAsync(CancellationToken cancellationToken = default);
 }
