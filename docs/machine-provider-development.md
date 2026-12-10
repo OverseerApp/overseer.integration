@@ -1,35 +1,41 @@
 # Machine Provider Development Guide
 
-This guide describes how to create a machine provider plugin for Overseer. Machine providers are responsible for managing the state and operations of machines in the system.
+This guide describes how to create a machine provider plugin for Overseer. Machine providers are
+responsible for managing the state and operations of machines in the system.
 
 ## Goals
 
 - Keep machine provider code isolated in a class library.
 - Your plugin should be in the Overseer namespace.
-  - This is so your assemblies are prefixed with "Overseer", e.g., "Overseer.Your.Machine.Provider.dll"
-- Implement `IMachineProvider<TMachine>` to provide machine-specific operations.
-- Implement `IPluginConfiguration` to register your machine provider and any dependencies.
+  - This is so your assemblies are prefixed with "Overseer", e.g., "Overseer.Your.Plugin.dll"
+- Implement `IOverseerPlugin` as the entry point and create `IMachineProvider` instances on demand.
+- Implement `IMachineConfigurationProvider` to enrich machines when they are added or updated.
+
+See [development.md](development.md) for the entry point, `IPluginContext`, and the manifest.
 
 ---
 
 ## Creating a Machine Provider
 
-This example shows the minimal pieces you typically need to provide.
+### 1) Define the machine type
 
-### 1) Define machine properties
-
-Create a derived machine class with properties that wrap the base `Properties` dictionary. Use the `MachinePropertyAttribute` to control how these properties are displayed in the UI:
+Create a derived machine class with properties that wrap the base `Properties` bag. Use the
+`MachinePropertyAttribute` to control how these properties are displayed in the UI:
 
 ```csharp
 // CustomMachine.cs
 [MachineType("Custom")]
-public class CustomMachine : Machine
+public record CustomMachine : Machine
 {
+  public CustomMachine() { }
+
+  public CustomMachine(Machine machine) : base(machine) { }
+
   [MachineProperty(displayName: "API Key", isSensitive: true, isRequired: true)]
   public string ApiKey
   {
-    get => Properties.TryGetValue("ApiKey", out var value) ? value?.ToString() : null;
-    set => Properties["ApiKey"] = value;
+    get => GetProperty<string>(nameof(ApiKey), string.Empty);
+    set => SetProperty(nameof(ApiKey), value);
   }
 
   /// This property is collected when adding the printer to Overseer, but is not shown on the machine edit screen.
@@ -37,25 +43,23 @@ public class CustomMachine : Machine
   [MachineProperty(displayName: "Hostname", displayType: MachinePropertyDisplayType.SetupOnly)]
   public string Hostname
   {
-    get => GetProperty<string>(nameof(Hostname));
-    set => SetProperty<string>(nameof(Hostname));
+    get => GetProperty<string>(nameof(Hostname), string.Empty);
+    set => SetProperty(nameof(Hostname), value);
   }
 
   /// This property is persisted with the machine, but won't be displayed to the user
   [MachineProperty(isIgnored: true)]
   public string PersistedProperty
   {
-    get => GetProperty<string>(nameof(PersistedProperty));
-    set => SetProperty<string>(nameof(PersistedProperty));
+    get => GetProperty<string>(nameof(PersistedProperty), string.Empty);
+    set => SetProperty(nameof(PersistedProperty), value);
   }
 
   /// This is an example of how the metadata can be applied to properties available on the base
   /// Examples of why something like this may be wanted
   /// - The orientation can be gather from the machine during initial configuration, but you want to provide the user a way to change it later
   /// - Machines with built in webcams are less likely to need orientation support, so you could override it and set isIgnored to hide it from the user.
-  [MachineProperty(
-    displayType: MachinePropertyDisplayType.UpdateOnly
-  )]
+  [MachineProperty(displayType: MachinePropertyDisplayType.UpdateOnly)]
   public override MachineWebcamOrientation? WebcamOrientation
   {
     get => base.WebcamOrientation;
@@ -64,142 +68,150 @@ public class CustomMachine : Machine
 }
 ```
 
-#### Working with the Properties Dictionary
+#### Working with the Properties Bag
 
-The `Properties` dictionary on the base `Machine` class is the persistent storage for all custom machine data. When creating a derived machine class:
+The `Properties` bag on the base `Machine` class (`MachinePropertyBag`) is the persistent storage for
+all custom machine data. It is a dictionary of `string` to `JsonElement`, which is what allows
+machines to cross a process boundary without losing data. When creating a derived machine class:
 
-1. **Always wrap the Properties dictionary** — Don't create standalone properties; they won't be persisted
-2. **Use consistent keys** — The dictionary key should match your property name for clarity
-3. **Handle type conversions** — Convert values appropriately when reading from the dictionary
+1. **Always wrap the Properties bag** — Don't create standalone properties; they won't be persisted
+2. **Use consistent keys** — The key should match your property name for clarity
+3. **Use `GetProperty<T>` / `SetProperty<T>`** — They handle JSON conversion and missing keys
 4. **Provide defaults** — Return sensible defaults when a property hasn't been set
 
-> **Important:** Custom properties should wrap the `Properties` dictionary from the base `Machine` class. This ensures that property values are properly persisted, retrieved, and displayed by the Overseer system. The `Machine` class contains methods to help with managing the property wrappers.
-> However, it's perfectly acceptable to interact with the `Properties` dictionary directly as well.
+> **Important:** Custom properties should wrap the `Properties` bag from the base `Machine` class.
+> This ensures that property values are properly persisted, retrieved, and displayed by the Overseer
+> system. It's perfectly acceptable to interact with the `Properties` bag directly as well.
 
-> The example above demonstrates how an ignored property can persist data while remaining hidden from the user. This is primarily a convenience for the plugin developer. The same result can be achieved by accessing the `Properties` dictionary directly.
+### 2) Implement `IMachineConfigurationProvider`
 
-### 2) Implement the `IMachineConfigurationProvider<TMachine>` interface
+Create a class that implements `IMachineConfigurationProvider`. This class serves two purposes:
 
-Create a class that implements `IMachineConfigurationProvider<TMachine>` where `TMachine` is a strongly-typed machine class derived from or compatible with the `Machine` type.
-This class serves two primary purposes:
+1. **Type conversion** — Convert the base `Machine` instance to your strongly-typed machine.
+2. **Configuration** — Query the real machine for its capabilities (tools, heaters, webcam) and
+   return a fully populated machine.
 
-1. **Type conversion** — Convert the base `Machine` instance to your strongly-typed machine implementation.
-2. **Configuration** — Configure the machine based on information retrieved from the actual machine (e.g., capabilities, settings, etc.).
+Throw `OverseerException` to surface a validation message to the user.
 
 ```csharp
 using Overseer.Server.Integration.Machines;
 
-public class CustomMachineConfigurationProvider(ICustomApiClient customApiClient) : IMachineConfigurationProvider<CustomMachine>
+public class CustomMachineConfigurationProvider(Func<HttpClient> httpClientFactory) : IMachineConfigurationProvider
 {
-  public async Task<CustomMachine> Configure(Machine machine) {
-    var machineInfo = await customApiClient.GetMachineInfo();
+  public string MachineType => "Custom";
 
-    return new CustomMachine {
-      // if creating a new instance make sure to provide the providers that will be set by Overseer
-      Name = machine.Name,
-      MachineType = machine.MachineType,
-      Disabled = machine.Disabled,
-      SortIndex = machine.SortIndex,
-      Properties = machine.Properties,
-      //...set tools, webcam, etc. from the machine info
-    };
+  public async Task<Machine> ConfigureAsync(Machine machine, CancellationToken cancellationToken = default)
+  {
+    var updatedMachine = new CustomMachine(machine);
+
+    var client = httpClientFactory();
+    var info = await GetMachineInfoAsync(client, updatedMachine);
+
+    updatedMachine.Tools =
+    [
+      new MachineTool(MachineToolType.Heater, 0, "bed"),
+      new MachineTool(MachineToolType.Extruder, 0),
+    ];
+    updatedMachine.WebcamUrl = info.WebcamUrl;
+
+    return updatedMachine;
   }
 }
 ```
 
-### 3) Implement the `IMachineProvider<TMachine>` interface
+### 3) Implement `IMachineProvider`
 
-Create a class that implements `IMachineProvider<TMachine>` where `TMachine` is a strongly-typed machine class derived from or compatible with the `Machine` type:
+One provider instance is created per configured machine and is long-lived. Status updates flow
+through the `IMachineStatusSink` handed to `StartAsync` — there is no event to subscribe to, which
+is what allows statuses to be marshalled across a process boundary.
 
 ```csharp
 // CustomMachineProvider.cs
 using Overseer.Server.Integration.Machines;
+using Timer = System.Timers.Timer;
 
-public class CustomMachineProvider(ICustomApiClient customApiClient) : IMachineProvider<CustomMachine>
+public sealed class CustomMachineProvider(Func<HttpClient> httpClientFactory) : IMachineProvider
 {
-  private System.Timers.Timer? _timer;
+  Machine? _machine;
+  IMachineStatusSink? _sink;
+  Timer? _timer;
+  bool _stopped = true;
 
-  // This event handler is how status updates are sent to Overseer
-  public event EventHandler<MachineStatusEventArgs> StatusUpdated;
+  public string MachineType => "Custom";
 
-  private CustomMachine Machine { get; set; }
+  public ValueTask PauseJobAsync(CancellationToken cancellationToken = default) => SendJobCommand("pause");
+  public ValueTask ResumeJobAsync(CancellationToken cancellationToken = default) => SendJobCommand("resume");
+  public ValueTask CancelJobAsync(CancellationToken cancellationToken = default) => SendJobCommand("cancel");
 
-  public Task PauseJob()
+  public ValueTask StartAsync(Machine machine, int intervalMs, IMachineStatusSink sink, CancellationToken cancellationToken = default)
   {
-    return customApiClient.Pause();
-  }
+    _machine = machine;
+    _sink = sink;
 
-  public Task ResumeJob()
-  {
-    return customApiClient.Resume();
-  }
-
-  public Task CancelJob()
-  {
-    return customApiClient.Cancel();
-  }
-
-  public void Start<TMachine>(int interval, TMachine machine)
-    where TMachine : Machine, new()
-  {
-    // It's recommended to capture the machine instance
-    Machine = machine;
-
-    // Start monitoring the machine state.
-    //
-    // The interval parameter represents the polling rate in seconds.
-    // If the provider polls for updates it should do it at this interval.
-    //
-    // If the provider supports real-time communication (WebSocket, MQTT, etc.), send updates as they arrive.
-    // However, when the machine is idle and no updates are incoming, periodically emit an update
-    // to prevent Overseer from marking the machine as offline.
     _timer?.Dispose();
-    _timer = new System.Timers.Timer(interval);
-    _timer.Elapsed += async (sender, e) =>
-    {
-      var status = await customApiClient.GetMachineStatusAsync();
-      StatusUpdated?.Invoke(this, new MachineStatusEventArgs(status));
-    };
+    _timer = new Timer(intervalMs) { AutoReset = true };
+    _timer.Elapsed += (_, _) => _ = SafePollAsync();
     _timer.Start();
+
+    _stopped = false;
+    _ = SafePollAsync();
+    return ValueTask.CompletedTask;
   }
 
-  public void Stop()
+  public ValueTask StopAsync(CancellationToken cancellationToken = default)
   {
-    // Should stop monitoring and clean up any resources
-    _timer.Dispose();
+    if (_stopped)
+      return ValueTask.CompletedTask;
+
+    _stopped = true;
+    _timer?.Dispose();
     _timer = null;
+    _sink = null;
+    return ValueTask.CompletedTask;
   }
-}
-```
 
-### 4) Implement `IPluginConfiguration` to register services
+  public async ValueTask DisposeAsync() => await StopAsync();
 
-Create a class that implements `IPluginConfiguration` to register your machine provider factory function:
-
-```csharp
-// PluginConfiguration.cs
-using Microsoft.Extensions.DependencyInjection;
-using Overseer.Server.Integration;
-
-public class CustomMachinePluginConfiguration : IPluginConfiguration
-{
-  public void ConfigureServices(IServiceCollection services)
+  async Task SafePollAsync()
   {
-    // register any dependencies for your provider
-    services.AddTransient<ICustomApiClient, CustomApiClient>();
+    try
+    {
+      var sink = _sink;
+      if (sink is null)
+        return;
 
-    // This is a short-lived service and is only used for creating and updating machine through the UI
-    services.AddTransient<IMachineConfigurationProvider<CustomMachine>, CustomMachineConfigurationProvider>();
+      await sink.PublishAsync(await PollAsync());
+    }
+    catch
+    {
+      // A timer callback is the one place an exception could still reach the host.
+      // Swallow it and let the next tick retry.
+    }
+  }
 
-    // This is a long-lived service and is used for receiving statuses from and sending commands to the machine
-    // DI will be used to create the instance so any dependencies are provided
-    // but Overseer will hold on to an instance of this as long as there is an enabled machine configured for the provider
-    services.AddTransient<IMachineProvider<CustomMachine>, CustomMachineProvider>();
+  async Task<MachineStatus> PollAsync()
+  {
+    // `MachineStatus` is a record with init-only properties. Build it in one expression, or use
+    // `status with { ... }` to derive an updated copy.
+    return new MachineStatus
+    {
+      MachineId = _machine!.Id,
+      State = MachineState.Operational,
+      Progress = 42,
+      Temperatures = { { 0, new MachineTemperatureStatus { HeaterIndex = 0, Actual = 200, Target = 210 } } },
+    };
   }
 }
 ```
 
-> Note: A user can have multiple machines of the same type, so design your provider to efficiently support multiple provider instances.
+Notes on the polling contract:
+
+- `intervalMs` is the polling rate in **milliseconds**.
+- If the provider supports real-time communication (WebSocket, MQTT, etc.), emit updates as they
+  arrive. When the machine is idle and no updates are incoming, periodically re-emit the last status
+  at `intervalMs` so Overseer does not mark the machine offline.
+- `StopAsync` must be idempotent and must tear down every timer, socket, and background task.
+- Never let an exception escape a timer callback or receive loop.
 
 ---
 
@@ -210,34 +222,35 @@ Machines support the following optional features:
 - **Webcam**: The `WebcamUrl` property can provide a live stream URL.
 - **Webcam Orientation**: Use `WebcamOrientation` to rotate the webcam feed if needed.
 - **Tools**: A machine can have multiple tools (e.g., extruders, spindles) defined using the `MachineTool` class.
-- **Custom Properties**: The base `Machine` class provides a `Properties` dictionary for storing machine-specific data. Custom machine implementations should expose strongly-typed properties that wrap this dictionary using get/set accessors. Use `MachinePropertyAttribute` to control UI display.
+- **Custom Properties**: The base `Machine` class provides a `Properties` bag for storing machine-specific data. Custom machine implementations should expose strongly-typed properties that wrap this bag using get/set accessors. Use `MachinePropertyAttribute` to control UI display.
 
 ---
 
-## Best Practices & Tips 💡
+## Best Practices & Tips
 
 - Keep provider behavior focused: implement only the operations your machine type supports.
-- Prefer constructor-injected dependencies; register interfaces rather than concrete classes when appropriate.
-- Make your provider classes `public` so they can be discovered and instantiated by the host.
-- Avoid side effects in `ConfigureServices`; keep service registrations deterministic.
+- Take a `Func<HttpClient>` (from `IPluginContext.CreateHttpClient`) rather than building handlers.
+- Make your provider classes `public` so they can be instantiated by the host.
 - Use the `Machine` base class to ensure compatibility with the Overseer system.
-- Consider how your machine handles disabled state; the host will not load providers for disabled machines.
-- Design your provider to be stateless when possible; machines are typically instantiated per request.
+- The host will not load providers for disabled machines.
+- Design each provider instance to serve exactly one machine.
 
 ---
 
-## Quick Checklist Before Publishing a Machine Provider 📋
+## Quick Checklist Before Publishing a Machine Provider
 
 - [ ] Project is a class library targeting a compatible framework
-- [ ] Machine provider class is `public` and implements `IMachineProvider<TMachine>`
-- [ ] `MachineType` property correctly identifies your machine type
-- [ ] `IPluginConfiguration` implemented and registers the provider
-- [ ] All required interface methods are implemented
-- [ ] Dependencies are registered and documented
+- [ ] Entry point implements `IOverseerPlugin` and returns providers from `CreateProvider`
+- [ ] Provider class is `public` and implements `IMachineProvider`
+- [ ] `MachineType` matches the `[MachineType]` attribute on the machine class
+- [ ] `IMachineConfigurationProvider` implemented for the same machine type
+- [ ] Statuses are published through the sink, never an event
+- [ ] Timers and sockets are torn down in `StopAsync` / `DisposeAsync`
 - [ ] Machine properties (if used) are properly documented
 
 ---
 
 ## Reference Implementations
 
-For reference implementations, please view the Overseer plugins on the [OverseerApp GitHub organization](https://github.com/OverseerApp).
+For reference implementations, please view the Overseer plugins on the
+[OverseerApp GitHub organization](https://github.com/OverseerApp).
