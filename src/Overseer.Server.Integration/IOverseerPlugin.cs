@@ -45,4 +45,10 @@ public interface IOverseerPlugin : IAsyncDisposable
   /// provide one.
   /// </summary>
   IMachineConfigurationProvider? CreateConfigurationProvider(string machineType);
+
+  /// <summary>
+  /// Creates a failure detection analyzer, for plugins declaring
+  /// <see cref="PluginCapabilities.FailureDetectionAnalyzer"/>. Return null if unavailable.
+  /// </summary>
+  Overseer.Server.Integration.Automation.IFailureDetectionAnalyzer? CreateFailureDetectionAnalyzer() => null;
 }

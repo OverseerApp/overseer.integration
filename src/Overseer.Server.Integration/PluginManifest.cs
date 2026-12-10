@@ -60,6 +60,14 @@ public record PluginManifest
   public string? Sha256 { get; init; }
 
   /// <summary>
+  /// Host features the plugin uses. Declared in the manifest so the host can advertise capabilities
+  /// (and validate the plugin) before loading any of its code.
+  /// </summary>
+  [JsonPropertyName("capabilities")]
+  [System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter<PluginCapabilities>))]
+  public PluginCapabilities Capabilities { get; init; } = PluginCapabilities.MachineProvider;
+
+  /// <summary>
   /// True when the plugin's contract range includes <paramref name="contractVersion"/>.
   /// </summary>
   public bool IsCompatibleWith(Version contractVersion) => Contract.IsSatisfiedBy(contractVersion);

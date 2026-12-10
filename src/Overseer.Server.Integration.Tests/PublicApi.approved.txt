@@ -31,6 +31,7 @@ class Overseer.Server.Integration.Common.OverseerException
   Method set_Properties
 interface Overseer.Server.Integration.IOverseerPlugin
   Method CreateConfigurationProvider
+  Method CreateFailureDetectionAnalyzer
   Method CreateProvider
   Method GetMachineTypes
   Method Initialize
@@ -318,6 +319,7 @@ class Overseer.Server.Integration.PluginManifest
   Constructor .ctor
   Method <Clone>$
   Property Author
+  Property Capabilities
   Property Contract
   Property Description
   Property Entry
@@ -334,6 +336,7 @@ class Overseer.Server.Integration.PluginManifest
   Method ToString
   Property Version
   Method get_Author
+  Method get_Capabilities
   Method get_Contract
   Method get_Description
   Method get_Entry
@@ -347,6 +350,7 @@ class Overseer.Server.Integration.PluginManifest
   Method op_Equality
   Method op_Inequality
   Method set_Author
+  Method set_Capabilities
   Method set_Contract
   Method set_Description
   Method set_Entry
