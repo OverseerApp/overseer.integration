@@ -48,11 +48,10 @@ public record CustomMachine : Machine
   }
 
   /// This property is persisted with the machine, but won't be displayed to the user
-  [MachineProperty(isIgnored: true)]
   public string PersistedProperty
   {
-    get => GetProperty<string>(nameof(PersistedProperty), string.Empty);
-    set => SetProperty(nameof(PersistedProperty), value);
+    get => GetProperty<string>(nameof(PersistedProperty));
+    set => SetProperty<string>(nameof(PersistedProperty)); 
   }
 
   /// This is an example of how the metadata can be applied to properties available on the base
