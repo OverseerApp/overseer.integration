@@ -1,51 +1,55 @@
 namespace Overseer.Server.Integration.Machines;
 
-public interface IMachineProvider
+/// <summary>
+/// Manages the status and operations of a single machine.
+///
+/// One instance is created per configured machine and is long-lived: it is started, stopped and
+/// restarted as monitoring is enabled or disabled, and is disposed when the machine is removed or
+/// the plugin is unloaded. A provider instance must not service multiple machines.
+///
+/// Every member is asynchronous and cancellation-aware. There are no <c>async void</c> members and
+/// no event-based status reporting: status flows through the <see cref="IMachineStatusSink"/> handed
+/// to <see cref="StartAsync"/>, which lets updates be marshalled across a process boundary.
+/// </summary>
+public interface IMachineProvider : IAsyncDisposable
 {
   /// <summary>
-  /// Event that is raised whenever the status of the machine is updated. The event args will contain the new status of the machine.
+  /// The machine type this provider instance was created for.
   /// </summary>
-  event EventHandler<MachineStatusEventArgs>? StatusUpdated;
+  string MachineType { get; }
+
+  /// <summary>
+  /// Starts monitoring the machine.
+  /// </summary>
+  /// <param name="machine">The machine configuration. Treat this as an immutable snapshot.</param>
+  /// <param name="intervalMs">The polling interval in milliseconds.</param>
+  /// <param name="sink">The sink to publish status updates to.</param>
+  /// <param name="cancellationToken">Cancelled when the provider is being stopped.</param>
+  /// <remarks>
+  /// If the provider supports real-time communication (WebSocket, MQTT, etc.) it should emit updates
+  /// as they arrive. When the machine is idle and no updates are incoming, it should periodically
+  /// re-emit its last status at <paramref name="intervalMs"/> so Overseer does not mark the machine
+  /// offline.
+  /// </remarks>
+  ValueTask StartAsync(Machine machine, int intervalMs, IMachineStatusSink sink, CancellationToken cancellationToken = default);
+
+  /// <summary>
+  /// Stops monitoring the machine and releases any connection or timer resources. Must be idempotent.
+  /// </summary>
+  ValueTask StopAsync(CancellationToken cancellationToken = default);
 
   /// <summary>
   /// Pauses the current job on the machine.
   /// </summary>
-  Task PauseJob();
+  ValueTask PauseJobAsync(CancellationToken cancellationToken = default);
 
   /// <summary>
   /// Resumes a paused job on the machine.
   /// </summary>
-  Task ResumeJob();
+  ValueTask ResumeJobAsync(CancellationToken cancellationToken = default);
 
   /// <summary>
   /// Cancels the current job on the machine.
   /// </summary>
-  Task CancelJob();
-
-  /// <summary>
-  /// Called by the server to start the provider
-  ///
-  /// The instance created to monitor the machine is long-lived and can be used to maintain any state related to the machine,
-  /// such as the current job status, tool information, etc. This same instance will be passed to the provider on each call to Start,
-  /// so it can be used to maintain state across multiple calls to Start and Stop.
-  /// </summary>
-  /// <param name="interval">The polling interval in milliseconds</param>
-  void Start<TMachine>(int interval, TMachine machine)
-    where TMachine : Machine, new();
-
-  /// <summary>
-  /// Called by the server to stop the provider.
-  /// </summary>
-  void Stop();
+  ValueTask CancelJobAsync(CancellationToken cancellationToken = default);
 }
-
-/// <summary>
-/// The IMachineProvider interface is responsible for managing the status and operations of a machine.
-/// It provides methods to pause, resume, and cancel jobs on the machine, as well as an event that is raised
-/// whenever the status of the machine is updated. The Start method is called by the server to start the provider,
-/// and it can be used to maintain any state related to the machine. The Stop method is called by the server to stop the provider.
-///
-/// Instances of the IMachineProvider are expected to be long-lived and can maintain state across multiple calls to Start and Stop.
-/// </summary>
-public interface IMachineProvider<TMachine> : IMachineProvider
-  where TMachine : Machine, new() { }

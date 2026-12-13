@@ -1,0 +1,363 @@
+class Overseer.Server.Integration.Automation.FailureDetectionAnalysisResult : System.IEquatable{Overseer.Server.Integration.Automation.FailureDetectionAnalysisResult}
+  Constructor .ctor()
+  Method <Clone>$() : Overseer.Server.Integration.Automation.FailureDetectionAnalysisResult
+  Property ConfidenceScore : System.Double {get;set;}
+  Property Details : System.String {get;set;}
+  Method Equals(Overseer.Server.Integration.Automation.FailureDetectionAnalysisResult other) : System.Boolean
+  Method Equals(System.Object obj) : System.Boolean
+  Property FailureReason : System.String {get;set;}
+  Method GetHashCode() : System.Int32
+  Property IsFailureDetected : System.Boolean {get;set;}
+  Method ToString() : System.String
+  Method get_ConfidenceScore() : System.Double
+  Method get_Details() : System.String
+  Method get_FailureReason() : System.String
+  Method get_IsFailureDetected() : System.Boolean
+  Method op_Equality(Overseer.Server.Integration.Automation.FailureDetectionAnalysisResult left, Overseer.Server.Integration.Automation.FailureDetectionAnalysisResult right) : System.Boolean
+  Method op_Inequality(Overseer.Server.Integration.Automation.FailureDetectionAnalysisResult left, Overseer.Server.Integration.Automation.FailureDetectionAnalysisResult right) : System.Boolean
+  Method set_ConfidenceScore(System.Double value) : System.Void
+  Method set_Details(System.String value) : System.Void
+  Method set_FailureReason(System.String value) : System.Void
+  Method set_IsFailureDetected(System.Boolean value) : System.Void
+interface Overseer.Server.Integration.Automation.IFailureDetectionAnalyzer : System.IAsyncDisposable
+  Method AnalyzeAsync(System.Threading.CancellationToken cancellationToken) : System.Threading.Tasks.Task{Overseer.Server.Integration.Automation.FailureDetectionAnalysisResult}
+  Method StartAsync(System.String url, System.Threading.CancellationToken cancellationToken) : System.Threading.Tasks.ValueTask
+  Method StopAsync(System.Threading.CancellationToken cancellationToken) : System.Threading.Tasks.ValueTask
+class Overseer.Server.Integration.Common.OverseerException : System.Runtime.Serialization.ISerializable, System.Exception
+  Constructor .ctor(System.String message, System.Object properties)
+  Property Properties : System.Object {get;set;}
+  Method Unwrap(System.Exception ex) : System.Void
+  Method get_Properties() : System.Object
+  Method set_Properties(System.Object value) : System.Void
+interface Overseer.Server.Integration.IOverseerPlugin : System.IAsyncDisposable
+  Method CreateConfigurationProvider(System.String machineType) : Overseer.Server.Integration.Machines.IMachineConfigurationProvider
+  Method CreateFailureDetectionAnalyzer() : Overseer.Server.Integration.Automation.IFailureDetectionAnalyzer
+  Method CreateProvider(System.String machineType) : Overseer.Server.Integration.Machines.IMachineProvider
+  Method GetMachineTypes() : System.Collections.Generic.IReadOnlyList{Overseer.Server.Integration.MachineTypeDescriptor}
+  Method Initialize(Overseer.Server.Integration.IPluginContext context) : Overseer.Server.Integration.PluginDescriptor
+  Method StartAsync(System.Threading.CancellationToken cancellationToken) : System.Threading.Tasks.ValueTask
+  Method StopAsync(System.Threading.CancellationToken cancellationToken) : System.Threading.Tasks.ValueTask
+interface Overseer.Server.Integration.IPluginContext
+  Method CreateHttpClient(System.String name) : System.Net.Http.HttpClient
+  Method CreateStatusSink(System.Int32 machineId) : Overseer.Server.Integration.Machines.IMachineStatusSink
+  Property Descriptor : Overseer.Server.Integration.PluginDescriptor {get;}
+  Property Logs : Overseer.Server.Integration.IPluginLogger {get;}
+  Property Settings : Overseer.Server.Integration.IPluginSettingsStore {get;}
+  Method get_Descriptor() : Overseer.Server.Integration.PluginDescriptor
+  Method get_Logs() : Overseer.Server.Integration.IPluginLogger
+  Method get_Settings() : Overseer.Server.Integration.IPluginSettingsStore
+interface Overseer.Server.Integration.IPluginLogger
+  Method Debug(System.String message) : System.Void
+  Method Error(System.String message, System.Exception exception) : System.Void
+  Method Info(System.String message) : System.Void
+  Method Warn(System.String message) : System.Void
+interface Overseer.Server.Integration.IPluginSettingsStore
+  Method GetAsync<T>(System.String key, T defaultValue, System.Threading.CancellationToken cancellationToken) : Task{T}
+  Method RemoveAsync(System.String key, System.Threading.CancellationToken cancellationToken) : System.Threading.Tasks.Task
+  Method SetAsync<T>(System.String key, T value, System.Threading.CancellationToken cancellationToken) : System.Threading.Tasks.Task
+class Overseer.Server.Integration.MachinePropertyDescriptor : System.IEquatable{Overseer.Server.Integration.MachinePropertyDescriptor}
+  Constructor .ctor()
+  Method <Clone>$() : Overseer.Server.Integration.MachinePropertyDescriptor
+  Property Description : System.String {get;set;}
+  Property DisplayName : System.String {get;set;}
+  Property DisplayType : Overseer.Server.Integration.Machines.MachinePropertyDisplayType {get;set;}
+  Method Equals(Overseer.Server.Integration.MachinePropertyDescriptor other) : System.Boolean
+  Method Equals(System.Object obj) : System.Boolean
+  Method GetHashCode() : System.Int32
+  Property IsIgnored : System.Boolean {get;set;}
+  Property IsRequired : System.Boolean {get;set;}
+  Property IsSensitive : System.Boolean {get;set;}
+  Property Options : System.String[] {get;set;}
+  Property PropertyName : System.String {get;set;}
+  Method ToString() : System.String
+  Method get_Description() : System.String
+  Method get_DisplayName() : System.String
+  Method get_DisplayType() : Overseer.Server.Integration.Machines.MachinePropertyDisplayType
+  Method get_IsIgnored() : System.Boolean
+  Method get_IsRequired() : System.Boolean
+  Method get_IsSensitive() : System.Boolean
+  Method get_Options() : System.String[]
+  Method get_PropertyName() : System.String
+  Method op_Equality(Overseer.Server.Integration.MachinePropertyDescriptor left, Overseer.Server.Integration.MachinePropertyDescriptor right) : System.Boolean
+  Method op_Inequality(Overseer.Server.Integration.MachinePropertyDescriptor left, Overseer.Server.Integration.MachinePropertyDescriptor right) : System.Boolean
+  Method set_Description(System.String value) : System.Void
+  Method set_DisplayName(System.String value) : System.Void
+  Method set_DisplayType(Overseer.Server.Integration.Machines.MachinePropertyDisplayType value) : System.Void
+  Method set_IsIgnored(System.Boolean value) : System.Void
+  Method set_IsRequired(System.Boolean value) : System.Void
+  Method set_IsSensitive(System.Boolean value) : System.Void
+  Method set_Options(System.String[] value) : System.Void
+  Method set_PropertyName(System.String value) : System.Void
+class Overseer.Server.Integration.MachineTypeDescriptor : System.IEquatable{Overseer.Server.Integration.MachineTypeDescriptor}
+  Constructor .ctor()
+  Method <Clone>$() : Overseer.Server.Integration.MachineTypeDescriptor
+  Method Equals(Overseer.Server.Integration.MachineTypeDescriptor other) : System.Boolean
+  Method Equals(System.Object obj) : System.Boolean
+  Method GetHashCode() : System.Int32
+  Property Name : System.String {get;set;}
+  Property Properties : System.Collections.Generic.IReadOnlyList{Overseer.Server.Integration.MachinePropertyDescriptor} {get;set;}
+  Method ToString() : System.String
+  Method get_Name() : System.String
+  Method get_Properties() : System.Collections.Generic.IReadOnlyList{Overseer.Server.Integration.MachinePropertyDescriptor}
+  Method op_Equality(Overseer.Server.Integration.MachineTypeDescriptor left, Overseer.Server.Integration.MachineTypeDescriptor right) : System.Boolean
+  Method op_Inequality(Overseer.Server.Integration.MachineTypeDescriptor left, Overseer.Server.Integration.MachineTypeDescriptor right) : System.Boolean
+  Method set_Name(System.String value) : System.Void
+  Method set_Properties(System.Collections.Generic.IReadOnlyList{Overseer.Server.Integration.MachinePropertyDescriptor} value) : System.Void
+class Overseer.Server.Integration.MachineTypeDescriptorBuilder
+  Method FromAssembly(System.Reflection.Assembly assembly) : System.Collections.Generic.IReadOnlyList{Overseer.Server.Integration.MachineTypeDescriptor}
+  Method FromType(System.Type machineType) : Overseer.Server.Integration.MachineTypeDescriptor
+interface Overseer.Server.Integration.Machines.IMachineConfigurationProvider
+  Method ConfigureAsync(Overseer.Server.Integration.Machines.Machine machine, System.Threading.CancellationToken cancellationToken) : System.Threading.Tasks.Task{Overseer.Server.Integration.Machines.Machine}
+  Property MachineType : System.String {get;}
+  Method get_MachineType() : System.String
+interface Overseer.Server.Integration.Machines.IMachineProvider : System.IAsyncDisposable
+  Method CancelJobAsync(System.Threading.CancellationToken cancellationToken) : System.Threading.Tasks.ValueTask
+  Property MachineType : System.String {get;}
+  Method PauseJobAsync(System.Threading.CancellationToken cancellationToken) : System.Threading.Tasks.ValueTask
+  Method ResumeJobAsync(System.Threading.CancellationToken cancellationToken) : System.Threading.Tasks.ValueTask
+  Method StartAsync(Overseer.Server.Integration.Machines.Machine machine, System.Int32 intervalMs, Overseer.Server.Integration.Machines.IMachineStatusSink sink, System.Threading.CancellationToken cancellationToken) : System.Threading.Tasks.ValueTask
+  Method StopAsync(System.Threading.CancellationToken cancellationToken) : System.Threading.Tasks.ValueTask
+  Method get_MachineType() : System.String
+interface Overseer.Server.Integration.Machines.IMachineStatusSink
+  Method PublishAsync(Overseer.Server.Integration.Machines.MachineStatus status, System.Threading.CancellationToken cancellationToken) : System.Threading.Tasks.ValueTask
+class Overseer.Server.Integration.Machines.Machine : System.IEquatable{Overseer.Server.Integration.Machines.Machine}
+  Constructor .ctor()
+  Method <Clone>$() : Overseer.Server.Integration.Machines.Machine
+  Property Disabled : System.Boolean {get;set;}
+  Method Equals(Overseer.Server.Integration.Machines.Machine other) : System.Boolean
+  Method Equals(System.Object obj) : System.Boolean
+  Method GetHashCode() : System.Int32
+  Method GetProperty<T>(System.String key, T defaultValue) : T
+  Property Id : System.Int32 {get;set;}
+  Property MachineType : System.String {get;set;}
+  Property Name : System.String {get;set;}
+  Property Properties : Overseer.Server.Integration.Machines.MachinePropertyBag {get;set;}
+  Method SetProperty(System.String key, System.Object value) : System.Void
+  Method SetProperty<T>(System.String key, T value) : System.Void
+  Property SortIndex : System.Int32 {get;set;}
+  Method ToString() : System.String
+  Property Tools : System.Collections.Generic.IEnumerable{Overseer.Server.Integration.Machines.MachineTool} {get;set;}
+  Property WebcamOrientation : System.Nullable{Overseer.Server.Integration.Machines.MachineWebcamOrientation} {get;set;}
+  Property WebcamUrl : System.String {get;set;}
+  Method get_Disabled() : System.Boolean
+  Method get_Id() : System.Int32
+  Method get_MachineType() : System.String
+  Method get_Name() : System.String
+  Method get_Properties() : Overseer.Server.Integration.Machines.MachinePropertyBag
+  Method get_SortIndex() : System.Int32
+  Method get_Tools() : System.Collections.Generic.IEnumerable{Overseer.Server.Integration.Machines.MachineTool}
+  Method get_WebcamOrientation() : System.Nullable{Overseer.Server.Integration.Machines.MachineWebcamOrientation}
+  Method get_WebcamUrl() : System.String
+  Method op_Equality(Overseer.Server.Integration.Machines.Machine left, Overseer.Server.Integration.Machines.Machine right) : System.Boolean
+  Method op_Inequality(Overseer.Server.Integration.Machines.Machine left, Overseer.Server.Integration.Machines.Machine right) : System.Boolean
+  Method set_Disabled(System.Boolean value) : System.Void
+  Method set_Id(System.Int32 value) : System.Void
+  Method set_MachineType(System.String value) : System.Void
+  Method set_Name(System.String value) : System.Void
+  Method set_Properties(Overseer.Server.Integration.Machines.MachinePropertyBag value) : System.Void
+  Method set_SortIndex(System.Int32 value) : System.Void
+  Method set_Tools(System.Collections.Generic.IEnumerable{Overseer.Server.Integration.Machines.MachineTool} value) : System.Void
+  Method set_WebcamOrientation(System.Nullable{Overseer.Server.Integration.Machines.MachineWebcamOrientation} value) : System.Void
+  Method set_WebcamUrl(System.String value) : System.Void
+class Overseer.Server.Integration.Machines.MachineJson
+  Field Options : System.Text.Json.JsonSerializerOptions
+class Overseer.Server.Integration.Machines.MachinePropertyAttribute : System.Attribute
+  Constructor .ctor(System.String displayName, Overseer.Server.Integration.Machines.MachinePropertyDisplayType displayType, System.String description, System.Boolean isRequired, System.Boolean isSensitive, System.Boolean isIgnored)
+  Property Description : System.String {get;}
+  Property DisplayName : System.String {get;}
+  Property DisplayType : Overseer.Server.Integration.Machines.MachinePropertyDisplayType {get;}
+  Property IsIgnored : System.Boolean {get;}
+  Property IsRequired : System.Boolean {get;}
+  Property IsSensitive : System.Boolean {get;}
+  Property Options : System.String[] {get;set;}
+  Method get_Description() : System.String
+  Method get_DisplayName() : System.String
+  Method get_DisplayType() : Overseer.Server.Integration.Machines.MachinePropertyDisplayType
+  Method get_IsIgnored() : System.Boolean
+  Method get_IsRequired() : System.Boolean
+  Method get_IsSensitive() : System.Boolean
+  Method get_Options() : System.String[]
+  Method set_Options(System.String[] value) : System.Void
+class Overseer.Server.Integration.Machines.MachinePropertyBag : System.Collections.Generic.ICollection{System.Collections.Generic.KeyValuePair{System.String, System.Text.Json.JsonElement}}, System.Collections.Generic.IDictionary{System.String, System.Text.Json.JsonElement}, System.Collections.Generic.IEnumerable{System.Collections.Generic.KeyValuePair{System.String, System.Text.Json.JsonElement}}, System.Collections.Generic.IReadOnlyCollection{System.Collections.Generic.KeyValuePair{System.String, System.Text.Json.JsonElement}}, System.Collections.Generic.IReadOnlyDictionary{System.String, System.Text.Json.JsonElement}, System.Collections.ICollection, System.Collections.IDictionary, System.Collections.IEnumerable, System.Runtime.Serialization.IDeserializationCallback, System.Runtime.Serialization.ISerializable, System.Collections.Generic.Dictionary{System.String, System.Text.Json.JsonElement}
+  Constructor .ctor()
+  Constructor .ctor(System.Collections.Generic.IDictionary{System.String, System.Text.Json.JsonElement} source)
+  Method Get<T>(System.String key, T defaultValue) : T
+  Method Set<T>(System.String key, T value) : System.Void
+enum Overseer.Server.Integration.Machines.MachinePropertyDisplayType : System.IComparable, System.IConvertible, System.IFormattable, System.ISpanFormattable, System.Enum
+  Field Both : Overseer.Server.Integration.Machines.MachinePropertyDisplayType = 0
+  Field SetupOnly : Overseer.Server.Integration.Machines.MachinePropertyDisplayType = 1
+  Field UpdateOnly : Overseer.Server.Integration.Machines.MachinePropertyDisplayType = 2
+  Field value__ : System.Int32
+enum Overseer.Server.Integration.Machines.MachineState : System.IComparable, System.IConvertible, System.IFormattable, System.ISpanFormattable, System.Enum
+  Field Idle : Overseer.Server.Integration.Machines.MachineState = 1
+  Field Offline : Overseer.Server.Integration.Machines.MachineState = 0
+  Field Operational : Overseer.Server.Integration.Machines.MachineState = 3
+  Field Paused : Overseer.Server.Integration.Machines.MachineState = 2
+  Field value__ : System.Int32
+class Overseer.Server.Integration.Machines.MachineStatus : System.IEquatable{Overseer.Server.Integration.Machines.MachineStatus}
+  Constructor .ctor()
+  Method <Clone>$() : Overseer.Server.Integration.Machines.MachineStatus
+  Property ElapsedJobTime : System.Int32 {get;set;}
+  Method Equals(Overseer.Server.Integration.Machines.MachineStatus other) : System.Boolean
+  Method Equals(System.Object obj) : System.Boolean
+  Property EstimatedTimeRemaining : System.Int32 {get;set;}
+  Method GetHashCode() : System.Int32
+  Property Id : System.Guid {get;set;}
+  Property MachineId : System.Int32 {get;set;}
+  Property Progress : System.Double {get;set;}
+  Property SchemaVersion : System.Int32 {get;set;}
+  Property State : Overseer.Server.Integration.Machines.MachineState {get;set;}
+  Property Temperatures : System.Collections.Generic.Dictionary{System.Int32, Overseer.Server.Integration.Machines.MachineTemperatureStatus} {get;set;}
+  Method ToString() : System.String
+  Method get_ElapsedJobTime() : System.Int32
+  Method get_EstimatedTimeRemaining() : System.Int32
+  Method get_Id() : System.Guid
+  Method get_MachineId() : System.Int32
+  Method get_Progress() : System.Double
+  Method get_SchemaVersion() : System.Int32
+  Method get_State() : Overseer.Server.Integration.Machines.MachineState
+  Method get_Temperatures() : System.Collections.Generic.Dictionary{System.Int32, Overseer.Server.Integration.Machines.MachineTemperatureStatus}
+  Method op_Equality(Overseer.Server.Integration.Machines.MachineStatus left, Overseer.Server.Integration.Machines.MachineStatus right) : System.Boolean
+  Method op_Inequality(Overseer.Server.Integration.Machines.MachineStatus left, Overseer.Server.Integration.Machines.MachineStatus right) : System.Boolean
+  Method set_ElapsedJobTime(System.Int32 value) : System.Void
+  Method set_EstimatedTimeRemaining(System.Int32 value) : System.Void
+  Method set_Id(System.Guid value) : System.Void
+  Method set_MachineId(System.Int32 value) : System.Void
+  Method set_Progress(System.Double value) : System.Void
+  Method set_SchemaVersion(System.Int32 value) : System.Void
+  Method set_State(Overseer.Server.Integration.Machines.MachineState value) : System.Void
+  Method set_Temperatures(System.Collections.Generic.Dictionary{System.Int32, Overseer.Server.Integration.Machines.MachineTemperatureStatus} value) : System.Void
+class Overseer.Server.Integration.Machines.MachineTemperatureStatus
+  Constructor .ctor()
+  Property Actual : System.Double {get;set;}
+  Method Equals(System.Object obj) : System.Boolean
+  Method GetHashCode() : System.Int32
+  Property HeaterIndex : System.Int32 {get;set;}
+  Property Target : System.Double {get;set;}
+  Method get_Actual() : System.Double
+  Method get_HeaterIndex() : System.Int32
+  Method get_Target() : System.Double
+  Method set_Actual(System.Double value) : System.Void
+  Method set_HeaterIndex(System.Int32 value) : System.Void
+  Method set_Target(System.Double value) : System.Void
+class Overseer.Server.Integration.Machines.MachineTool
+  Constructor .ctor()
+  Constructor .ctor(Overseer.Server.Integration.Machines.MachineToolType toolType, System.Int32 index)
+  Constructor .ctor(Overseer.Server.Integration.Machines.MachineToolType toolType, System.Int32 index, System.String name)
+  Property Index : System.Int32 {get;set;}
+  Property Name : System.String {get;set;}
+  Property ToolType : Overseer.Server.Integration.Machines.MachineToolType {get;set;}
+  Method get_Index() : System.Int32
+  Method get_Name() : System.String
+  Method get_ToolType() : Overseer.Server.Integration.Machines.MachineToolType
+  Method set_Index(System.Int32 value) : System.Void
+  Method set_Name(System.String value) : System.Void
+  Method set_ToolType(Overseer.Server.Integration.Machines.MachineToolType value) : System.Void
+enum Overseer.Server.Integration.Machines.MachineToolType : System.IComparable, System.IConvertible, System.IFormattable, System.ISpanFormattable, System.Enum
+  Field Extruder : Overseer.Server.Integration.Machines.MachineToolType = 2
+  Field Heater : Overseer.Server.Integration.Machines.MachineToolType = 1
+  Field Undetermined : Overseer.Server.Integration.Machines.MachineToolType = 0
+  Field value__ : System.Int32
+class Overseer.Server.Integration.Machines.MachineTypeAttribute : System.Attribute
+  Constructor .ctor(System.String name)
+  Property Name : System.String {get;}
+  Method get_Name() : System.String
+enum Overseer.Server.Integration.Machines.MachineWebcamOrientation : System.IComparable, System.IConvertible, System.IFormattable, System.ISpanFormattable, System.Enum
+  Field Default : Overseer.Server.Integration.Machines.MachineWebcamOrientation = 0
+  Field FlippedHorizontally : Overseer.Server.Integration.Machines.MachineWebcamOrientation = 2
+  Field FlippedVertically : Overseer.Server.Integration.Machines.MachineWebcamOrientation = 1
+  Field value__ : System.Int32
+enum Overseer.Server.Integration.PluginCapabilities : System.IComparable, System.IConvertible, System.IFormattable, System.ISpanFormattable, System.Enum
+  Field FailureDetectionAnalyzer : Overseer.Server.Integration.PluginCapabilities = 2
+  Field MachineProvider : Overseer.Server.Integration.PluginCapabilities = 1
+  Field None : Overseer.Server.Integration.PluginCapabilities = 0
+  Field value__ : System.Int32
+class Overseer.Server.Integration.PluginContract
+  Field Major : System.Int32 = 2
+  Field StatusSchemaVersion : System.Int32 = 2
+  Field Version : System.String = 2.0.0
+class Overseer.Server.Integration.PluginContractRange : System.IEquatable{Overseer.Server.Integration.PluginContractRange}
+  Constructor .ctor(System.String Min, System.String Max)
+  Method <Clone>$() : Overseer.Server.Integration.PluginContractRange
+  Method Deconstruct(System.String& Min, System.String& Max) : System.Void
+  Method Equals(Overseer.Server.Integration.PluginContractRange other) : System.Boolean
+  Method Equals(System.Object obj) : System.Boolean
+  Method GetHashCode() : System.Int32
+  Method IsSatisfiedBy(System.Version version) : System.Boolean
+  Property Max : System.String {get;set;}
+  Property Min : System.String {get;set;}
+  Method ToString() : System.String
+  Method get_Max() : System.String
+  Method get_Min() : System.String
+  Method op_Equality(Overseer.Server.Integration.PluginContractRange left, Overseer.Server.Integration.PluginContractRange right) : System.Boolean
+  Method op_Inequality(Overseer.Server.Integration.PluginContractRange left, Overseer.Server.Integration.PluginContractRange right) : System.Boolean
+  Method set_Max(System.String value) : System.Void
+  Method set_Min(System.String value) : System.Void
+class Overseer.Server.Integration.PluginDescriptor : System.IEquatable{Overseer.Server.Integration.PluginDescriptor}
+  Constructor .ctor(System.String Id, System.String Name, System.String Version, Overseer.Server.Integration.PluginCapabilities Capabilities)
+  Method <Clone>$() : Overseer.Server.Integration.PluginDescriptor
+  Property Capabilities : Overseer.Server.Integration.PluginCapabilities {get;set;}
+  Method Deconstruct(System.String& Id, System.String& Name, System.String& Version, Overseer.Server.Integration.PluginCapabilities& Capabilities) : System.Void
+  Method Equals(Overseer.Server.Integration.PluginDescriptor other) : System.Boolean
+  Method Equals(System.Object obj) : System.Boolean
+  Method GetHashCode() : System.Int32
+  Property Id : System.String {get;set;}
+  Property Name : System.String {get;set;}
+  Method ToString() : System.String
+  Property Version : System.String {get;set;}
+  Method get_Capabilities() : Overseer.Server.Integration.PluginCapabilities
+  Method get_Id() : System.String
+  Method get_Name() : System.String
+  Method get_Version() : System.String
+  Method op_Equality(Overseer.Server.Integration.PluginDescriptor left, Overseer.Server.Integration.PluginDescriptor right) : System.Boolean
+  Method op_Inequality(Overseer.Server.Integration.PluginDescriptor left, Overseer.Server.Integration.PluginDescriptor right) : System.Boolean
+  Method set_Capabilities(Overseer.Server.Integration.PluginCapabilities value) : System.Void
+  Method set_Id(System.String value) : System.Void
+  Method set_Name(System.String value) : System.Void
+  Method set_Version(System.String value) : System.Void
+class Overseer.Server.Integration.PluginManifest : System.IEquatable{Overseer.Server.Integration.PluginManifest}
+  Constructor .ctor()
+  Method <Clone>$() : Overseer.Server.Integration.PluginManifest
+  Property Author : System.String {get;set;}
+  Property Capabilities : Overseer.Server.Integration.PluginCapabilities {get;set;}
+  Property Contract : Overseer.Server.Integration.PluginContractRange {get;set;}
+  Property Description : System.String {get;set;}
+  Property Entry : System.String {get;set;}
+  Property EntryType : System.String {get;set;}
+  Method Equals(Overseer.Server.Integration.PluginManifest other) : System.Boolean
+  Method Equals(System.Object obj) : System.Boolean
+  Method GetHashCode() : System.Int32
+  Property GithubRepository : System.String {get;set;}
+  Property Id : System.String {get;set;}
+  Method IsCompatibleWith(System.Version contractVersion) : System.Boolean
+  Property License : System.String {get;set;}
+  Property Name : System.String {get;set;}
+  Property Sha256 : System.String {get;set;}
+  Method ToString() : System.String
+  Property Version : System.String {get;set;}
+  Method get_Author() : System.String
+  Method get_Capabilities() : Overseer.Server.Integration.PluginCapabilities
+  Method get_Contract() : Overseer.Server.Integration.PluginContractRange
+  Method get_Description() : System.String
+  Method get_Entry() : System.String
+  Method get_EntryType() : System.String
+  Method get_GithubRepository() : System.String
+  Method get_Id() : System.String
+  Method get_License() : System.String
+  Method get_Name() : System.String
+  Method get_Sha256() : System.String
+  Method get_Version() : System.String
+  Method op_Equality(Overseer.Server.Integration.PluginManifest left, Overseer.Server.Integration.PluginManifest right) : System.Boolean
+  Method op_Inequality(Overseer.Server.Integration.PluginManifest left, Overseer.Server.Integration.PluginManifest right) : System.Boolean
+  Method set_Author(System.String value) : System.Void
+  Method set_Capabilities(Overseer.Server.Integration.PluginCapabilities value) : System.Void
+  Method set_Contract(Overseer.Server.Integration.PluginContractRange value) : System.Void
+  Method set_Description(System.String value) : System.Void
+  Method set_Entry(System.String value) : System.Void
+  Method set_EntryType(System.String value) : System.Void
+  Method set_GithubRepository(System.String value) : System.Void
+  Method set_Id(System.String value) : System.Void
+  Method set_License(System.String value) : System.Void
+  Method set_Name(System.String value) : System.Void
+  Method set_Sha256(System.String value) : System.Void
+  Method set_Version(System.String value) : System.Void

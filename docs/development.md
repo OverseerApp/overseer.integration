@@ -2,87 +2,145 @@
 
 ## Building Plugins for Overseer
 
-This workspace contains the core integration interfaces for building Overseer plugins. The plugin system is designed to be generic and expandable: the app discovers implementations of `IPluginConfiguration` and calls them to register plugin services and any dependencies they require.
+This workspace contains the core integration interfaces for building Overseer plugins. The plugin
+system is contract-based: a plugin ships a `plugin.json` manifest and a single entry point class
+implementing `IOverseerPlugin`. There is no dependency injection container shared with the host —
+everything a plugin needs from Overseer is available through `IPluginContext`.
 
 ### Plugin Architecture
 
 All plugins follow a common pattern:
 
-1. **Implement a plugin interface** — Define the functionality your plugin provides (e.g., `IMachineProvider`, `IFailureDetectionAnalyzer`)
-2. **Implement `IPluginConfiguration`** — Register your plugin services and dependencies with the dependency injection container
-3. **Package as a class library** — Your plugin should be in the Overseer namespace so assemblies are prefixed with "Overseer"
+1. **Implement `IOverseerPlugin`** — The entry point. The host creates one instance per plugin load,
+   calls `Initialize(IPluginContext)` to learn the plugin's identity and capabilities, then asks the
+   plugin for providers on demand.
+2. **Implement capability interfaces** — Machine providers (`IMachineProvider`), configuration
+   providers (`IMachineConfigurationProvider`), and failure detection analyzers
+   (`IFailureDetectionAnalyzer`).
+3. **Ship a `plugin.json` manifest** — Declares the entry assembly, entry type, contract range, and
+   capabilities. The host validates the manifest before loading any plugin code.
+4. **Package as a class library** — Your plugin should be in the Overseer namespace so assemblies are
+   prefixed with "Overseer".
+
+### The Contract Package
+
+Reference the `Overseer.Server.Integration` NuGet package. It contains only plain DTOs and
+interfaces — it deliberately has no dependency on `Microsoft.Extensions.DependencyInjection` or any
+other host package, and that is enforced by a public API snapshot test. Do not add DI registrations
+to your plugin; nothing will consume them.
 
 ---
 
-## Implementing `IPluginConfiguration`
-
-Every plugin must implement `IPluginConfiguration` to register its services with the host application.
-
-### Basic Structure
+## The Entry Point
 
 ```csharp
-// PluginConfiguration.cs
-using Microsoft.Extensions.DependencyInjection;
 using Overseer.Server.Integration;
+using Overseer.Server.Integration.Machines;
 
-public class PluginConfiguration : IPluginConfiguration
+public sealed class CustomPlugin : IOverseerPlugin
 {
-  public void ConfigureServices(IServiceCollection services)
+  IPluginContext _context = null!;
+
+  public PluginDescriptor Initialize(IPluginContext context)
   {
-    // Register your plugin implementation(s)
-    services.AddTransient<IPluginInterface, YourPluginImplementation>();
-    
-    // Optionally register dependencies required by your plugin
-    // services.AddSingleton<IMyDependency, MyDependencyImplementation>();
-    // services.AddHttpClient<IMyApiClient, MyApiClient>();
+    _context = context;
+    return new PluginDescriptor(
+      "custom-plugin",           // stable id, matches plugin.json
+      "Custom",                  // display name
+      "1.0.0",
+      PluginCapabilities.MachineProvider
+    );
   }
+
+  public ValueTask StartAsync(CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+  public ValueTask StopAsync(CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+
+  public IReadOnlyList<MachineTypeDescriptor> GetMachineTypes() =>
+    MachineTypeDescriptorBuilder.FromAssembly(GetType().Assembly);
+
+  public IMachineProvider? CreateProvider(string machineType) =>
+    machineType == "Custom" ? new CustomMachineProvider(() => _context.CreateHttpClient()) : null;
+
+  public IMachineConfigurationProvider? CreateConfigurationProvider(string machineType) =>
+    machineType == "Custom" ? new CustomMachineConfigurationProvider(() => _context.CreateHttpClient()) : null;
+
+  public async ValueTask DisposeAsync() => await ValueTask.CompletedTask;
 }
 ```
 
-> **Note:** The host will discover `IPluginConfiguration` implementations via reflection and invoke `ConfigureServices` when composing the application.
+Key rules:
 
-### Service Lifetimes
+- `Initialize` must not perform I/O. Store the `IPluginContext` for later.
+- `CreateProvider` / `CreateConfigurationProvider` return `null` for machine types the plugin does
+  not serve. The host calls them whenever a machine of your type is configured.
+- `StopAsync` and `DisposeAsync` must stop every provider the plugin handed out and must not throw.
 
-Choose the appropriate service lifetime for your registrations:
+## `IPluginContext`
 
-- **`AddTransient`** — A new instance is created each time it's requested. Use for lightweight, stateless services.
-- **`AddScoped`** — A new instance is created per scope (typically per request). Use when you need request-specific state.
-- **`AddSingleton`** — A single instance is shared across the application lifetime. Use for stateless services or shared resources.
+The context is the entire host surface available to a plugin:
 
-### Best Practices
+| Member | Purpose |
+| --- | --- |
+| `Descriptor` | The descriptor returned from `Initialize`. |
+| `CreateStatusSink(machineId)` | Creates the sink a provider publishes statuses to. |
+| `CreateHttpClient(name)` | Outbound HTTP preconfigured to tolerate self-signed printer certificates. Do not build your own handlers. |
+| `Logs` | Logging routed to the host log with the plugin identity attached. |
+| `Settings` | Per-plugin persistent settings, namespaced by plugin id. |
 
-- Keep plugin behavior focused: register only the public plugin interfaces and minimum dependencies needed
-- Prefer constructor-injected dependencies; register interfaces rather than concrete classes when appropriate
-- Make your plugin classes `public` so they can be discovered and instantiated by the host
-- Avoid side effects in `ConfigureServices`; keep service registrations deterministic
-- Register implementations against abstractions (interfaces) rather than concrete types
+## The Manifest (`plugin.json`)
+
+Place `plugin.json` at the root of your release zip (the release workflow copies it in from the
+repository root):
+
+```json
+{
+  "id": "custom-plugin",
+  "name": "Custom",
+  "author": "You",
+  "description": "Custom integration for Overseer.",
+  "license": "AGPL-3.0",
+  "githubRepository": "https://github.com/you/overseer.custom",
+  "version": "1.0.0",
+  "entry": "Overseer.Custom.dll",
+  "entryType": "Overseer.Custom.CustomPlugin",
+  "capabilities": "MachineProvider",
+  "contract": { "min": "2.0.0", "max": "2" }
+}
+```
+
+`contract.max` may be a partial version (`"2"` = any 2.x) or a full version (inclusive bound). The
+host refuses to load plugins whose range does not include its contract version.
 
 ---
 
 ## Plugin Types
 
-Overseer supports multiple plugin types. See the specific guides for detailed implementation instructions:
-
-### [Failure Detection Analyzers](failure-detection-analyzer.md)
-
-Implement `IFailureDetectionAnalyzer` to create plugins that monitor print jobs and detect failures in real-time.
+Overseer supports multiple plugin types. See the specific guides for detailed implementation
+instructions:
 
 ### [Machine Providers](machine-provider-development.md)
 
-Implement `IMachineProvider<TMachine>` to add support for new machine types (3D printers, CNC machines, etc.).
+Implement `IMachineProvider` to add support for new machine types (3D printers, CNC machines, etc.).
+
+### [Failure Detection Analyzers](failure-detection-analyzer.md)
+
+Implement `IFailureDetectionAnalyzer` to create plugins that monitor print jobs and detect failures
+in real-time.
 
 ---
 
-## Quick Checklist Before Publishing 📋
+## Quick Checklist Before Publishing
 
-- [ ] Project is a class library targeting a compatible framework
-- [ ] All plugin types are `public`
-- [ ] `IPluginConfiguration` implemented and registers services
-- [ ] Dependencies are registered and documented
-- [ ] Plugin is in the Overseer namespace
+- [ ] Class library targeting a compatible framework with a `PackageReference` to `Overseer.Server.Integration` 2.x
+- [ ] Entry point class is `public sealed` and implements `IOverseerPlugin`
+- [ ] `plugin.json` at the repo root matches the entry assembly and type
+- [ ] Release zip contains the build output **and** `plugin.json` at the zip root
+- [ ] Release publishes the package SHA-256 (the registry stores it for install verification)
+- [ ] No `IPluginConfiguration` / DI registrations remain
 
 ---
 
 ## Reference Implementations
 
-For reference implementations, please view existing plugins on the [OverseerApp GitHub organization](https://github.com/OverseerApp).
+For reference implementations, please view existing plugins on the
+[OverseerApp GitHub organization](https://github.com/OverseerApp).
