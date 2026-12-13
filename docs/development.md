@@ -59,10 +59,10 @@ public sealed class CustomPlugin : IOverseerPlugin
     MachineTypeDescriptorBuilder.FromAssembly(GetType().Assembly);
 
   public IMachineProvider? CreateProvider(string machineType) =>
-    machineType == "Custom" ? new CustomMachineProvider(_context.CreateHttpClient()) : null;
+    machineType == "Custom" ? new CustomMachineProvider(() => _context.CreateHttpClient()) : null;
 
   public IMachineConfigurationProvider? CreateConfigurationProvider(string machineType) =>
-    machineType == "Custom" ? new CustomMachineConfigurationProvider(_context.CreateHttpClient()) : null;
+    machineType == "Custom" ? new CustomMachineConfigurationProvider(() => _context.CreateHttpClient()) : null;
 
   public async ValueTask DisposeAsync() => await ValueTask.CompletedTask;
 }

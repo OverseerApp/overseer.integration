@@ -77,7 +77,9 @@ public record PluginManifest
 /// An inclusive version range for contract compatibility. <see cref="Max"/> may be a partial version
 /// such as "2" or "2.1", meaning "any version with that prefix".
 /// </summary>
-public record PluginContractRange(string Min = "2.0.0", string? Max = null)
+public record PluginContractRange(
+  [property: JsonPropertyName("min")] string Min = "2.0.0",
+  [property: JsonPropertyName("max")] string? Max = null)
 {
   public bool IsSatisfiedBy(Version version)
   {
@@ -100,6 +102,8 @@ public record PluginContractRange(string Min = "2.0.0", string? Max = null)
       return text == max || text.StartsWith(max + ".", StringComparison.Ordinal);
     }
 
-    return !Version.TryParse(max, out var maxVersion) || version <= maxVersion;
+    // A malformed full bound is a manifest error, not an open-ended range: an unusable upper bound
+    // must fail closed rather than silently admit every newer (possibly incompatible) host.
+    return Version.TryParse(max, out var maxVersion) && version <= maxVersion;
   }
 }

@@ -71,13 +71,91 @@ public class ContractSurfaceTests
 
   static IEnumerable<string> Describe(Type type)
   {
-    yield return $"{(type.IsInterface ? "interface" : type.IsEnum ? "enum" : type.IsValueType ? "struct" : "class")} {type.FullName}";
+    yield return $"{KindOf(type)} {Format(type)}{BaseList(type)}";
 
     foreach (var member in type
       .GetMembers(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly)
-      .OrderBy(m => m.Name, StringComparer.Ordinal))
+      .OrderBy(m => m.Name, StringComparer.Ordinal)
+      .ThenBy(m => SignatureOf(m), StringComparer.Ordinal))
     {
-      yield return $"  {member.MemberType} {member.Name}";
+      yield return $"  {SignatureOf(member)}";
     }
+  }
+
+  static string KindOf(Type type)
+    => type.IsInterface ? "interface"
+      : type.IsEnum ? "enum"
+      : type.IsValueType ? "struct"
+      : "class";
+
+  /// <summary>
+  /// Interfaces a type declares, so replacing or dropping one is visible to the snapshot.
+  /// </summary>
+  static string BaseList(Type type)
+  {
+    var names = type.GetInterfaces().Select(Format).OrderBy(n => n, StringComparer.Ordinal).ToList();
+
+    if (!type.IsInterface && type.BaseType is not null && type.BaseType != typeof(object))
+    {
+      names.Add(Format(type.BaseType));
+    }
+
+    return names.Count == 0 ? string.Empty : " : " + string.Join(", ", names);
+  }
+
+  /// <summary>
+  /// A member rendered with everything a consumer binds against: parameter types, return type,
+  /// property type, and constant values. Comparing only kind + name would let a breaking signature
+  /// change (new parameter, changed return type) pass the snapshot untouched.
+  /// </summary>
+  static string SignatureOf(MemberInfo member)
+  {
+    switch (member)
+    {
+      case MethodInfo method:
+      {
+        var parameters = string.Join(", ", method.GetParameters().Select(DescribeParameter));
+        var generics = method.IsGenericMethodDefinition ? $"<{string.Join(", ", method.GetGenericArguments().Select(Format))}>" : string.Empty;
+        return $"Method {method.Name}{generics}({parameters}) : {Format(method.ReturnType)}";
+      }
+      case ConstructorInfo ctor:
+      {
+        var parameters = string.Join(", ", ctor.GetParameters().Select(DescribeParameter));
+        return $"Constructor .ctor({parameters})";
+      }
+      case PropertyInfo property:
+      {
+        var accessors = (property.GetMethod is not null ? "get;" : string.Empty) + (property.SetMethod is not null ? "set;" : string.Empty);
+        return $"Property {property.Name} : {Format(property.PropertyType)} {{{accessors}}}";
+      }
+      case FieldInfo field:
+      {
+        // Enum members and constants are the values consumers compile against.
+        var value = field.IsLiteral ? $" = {field.GetRawConstantValue()}" : string.Empty;
+        return $"Field {field.Name} : {Format(field.FieldType)}{value}";
+      }
+      case EventInfo eventInfo:
+        return $"Event {eventInfo.Name} : {Format(eventInfo.EventHandlerType!)}";
+      case Type nested:
+        return $"NestedType {nested.Name}";
+      default:
+        return $"{member.MemberType} {member.Name}";
+    }
+  }
+
+  static string DescribeParameter(ParameterInfo parameter)
+    => $"{Format(parameter.ParameterType)} {parameter.Name}";
+
+  static string Format(Type type)
+  {
+    if (!type.IsGenericType)
+      return type.FullName ?? type.Name;
+
+    var fullName = type.FullName ?? type.Name;
+    var tick = fullName.IndexOf('`');
+    var root = tick > 0 ? fullName[..tick] : fullName;
+    var args = string.Join(", ", type.GetGenericArguments().Select(Format));
+
+    return $"{root}{{{args}}}";
   }
 }

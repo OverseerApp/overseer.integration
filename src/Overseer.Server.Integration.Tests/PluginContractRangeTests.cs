@@ -15,6 +15,11 @@ public class PluginContractRangeTests
   [InlineData("2.0.0", "2.0.5", "2.0.3", true)]
   [InlineData("2.0.0", "2.0.5", "2.0.6", false)]
   [InlineData("not-a-version", null, "2.0.0", false)]
+  // A malformed full upper bound must fail closed instead of admitting every newer host.
+  [InlineData("2.0.0", "2.0.x", "2.0.1", false)]
+  [InlineData("2.0.0", "2.0.x", "99.0.0", false)]
+  [InlineData("2.0.0", "2.0.5.5.5", "2.0.0", false)]
+  [InlineData("2.0.0", "garbage", "3.0.0", false)]
   public void IsSatisfiedBy_matches_expected(string min, string? max, string version, bool expected)
   {
     var range = new PluginContractRange(min, max);

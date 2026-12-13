@@ -125,6 +125,8 @@ Declare the capability in `plugin.json`:
 ```json
 {
   "id": "my-analyzer",
+  "name": "My Analyzer",
+  "version": "1.0.0",
   "entry": "Overseer.MyAnalyzer.dll",
   "entryType": "Overseer.MyAnalyzer.MyAnalyzerPlugin",
   "capabilities": "FailureDetectionAnalyzer",
