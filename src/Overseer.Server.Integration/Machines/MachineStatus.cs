@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Overseer.Server.Integration.Machines;
 
 /// <summary>
@@ -28,6 +30,7 @@ public record MachineStatus
   /// <summary>
   /// The current state of the machine
   /// </summary>
+  [JsonConverter(typeof(JsonStringEnumConverter))]
   public MachineState State { get; init; }
 
   /// <summary>
