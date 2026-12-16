@@ -33,11 +33,16 @@ jobs:
       - name: Determine version
         id: version
         shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          $inputVersion = "${{ github.event.inputs.version }}"
-
-          if ($inputVersion) {
-            $version = $inputVersion
+          if ($env:EVENT_NAME -eq 'push') {
+            $version = $env:REF_NAME -replace '^[vV]', ''
+            Write-Host "Using version from tag: $version"
+          } elseif ($env:INPUT_VERSION) {
+            $version = $env:INPUT_VERSION
             Write-Host "Using provided version: $version"
           } else {
             # Read current version from csproj
@@ -68,8 +73,18 @@ jobs:
             }
           }
 
-          # Detect if this is a prerelease version (contains - followed by prerelease identifiers)
-          $isPrerelease = $version -match '-(alpha|beta|rc|preview|pre)'
+          # Full SemVer, so identifiers are validated rather than merely pattern-matched: leading zeros
+          # and empty identifiers are rejected, and build metadata is accepted.
+          $semver = '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$'
+
+          if ($version -notmatch $semver) {
+            Write-Error "Invalid semantic version: '$version'"
+            exit 1
+          }
+
+          # Detect if this is a prerelease version. Build metadata is stripped first, because a hyphen
+          # inside build metadata (e.g. 1.2.3+build-5) is not a prerelease separator.
+          $isPrerelease = ($version -replace '\+.*$', '').Contains('-')
 
           Write-Host "Final version: $version"
           Write-Host "Is prerelease: $isPrerelease"
@@ -79,8 +94,10 @@ jobs:
 
       - name: Update project version
         shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.VERSION }}
         run: |
-          $version = "${{ steps.version.outputs.VERSION }}"
+          $version = $env:VERSION
 
           [xml]$csproj = Get-Content "src/Overseer.Server.Integration/Overseer.Server.Integration.csproj"
 
@@ -98,10 +115,13 @@ jobs:
           Write-Host "Updated csproj to version $version"
 
       - name: Restore dependencies
-        run: dotnet restore src/Overseer.Server.Integration/Overseer.Server.Integration.csproj
+        run: dotnet restore src/Overseer.Server.Integration/Overseer.Server.Integration.sln
 
       - name: Build
-        run: dotnet build src/Overseer.Server.Integration/Overseer.Server.Integration.csproj --configuration Release --no-restore /p:Version=${{ steps.version.outputs.VERSION }}
+        run: dotnet build src/Overseer.Server.Integration/Overseer.Server.Integration.sln --configuration Release --no-restore /p:Version=${{ steps.version.outputs.VERSION }}
+
+      - name: Run contract tests
+        run: dotnet test src/Overseer.Server.Integration/Overseer.Server.Integration.sln --configuration Release --no-build --verbosity normal
 
       - name: Pack
         run: dotnet pack src/Overseer.Server.Integration/Overseer.Server.Integration.csproj --configuration Release --no-build --output ./artifacts /p:PackageVersion=${{ steps.version.outputs.VERSION }}

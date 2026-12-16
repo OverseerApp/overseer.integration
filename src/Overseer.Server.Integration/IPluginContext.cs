@@ -12,7 +12,7 @@ namespace Overseer.Server.Integration;
 public interface IPluginContext
 {
   /// <summary>
-  /// The descriptor the plugin returned from <see cref="IOverseerPlugin.InitializeAsync"/>.
+  /// The descriptor the plugin returned from <see cref="IOverseerPlugin.Initialize"/>.
   /// </summary>
   PluginDescriptor Descriptor { get; }
 

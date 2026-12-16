@@ -124,28 +124,46 @@ One provider instance is created per configured machine and is long-lived. Statu
 through the `IMachineStatusSink` handed to `StartAsync` — there is no event to subscribe to, which
 is what allows statuses to be marshalled across a process boundary.
 
+Publish through `MachineStatusPublisher` rather than calling the sink directly. It owns the
+deduplication cache and serializes delivery, which matters as soon as a provider publishes from more
+than one place (a push handler, a heartbeat timer, a disconnect path): a publication suspended on the
+sink otherwise resumes after a newer one and leaves the host showing a connected printer.
+
 ```csharp
 // CustomMachineProvider.cs
 using Overseer.Server.Integration.Machines;
 using Timer = System.Timers.Timer;
 
-public sealed class CustomMachineProvider(Func<HttpClient> httpClientFactory) : IMachineProvider
+public sealed class CustomMachineProvider(IPluginLogger log, Func<HttpClient> httpClientFactory) : IMachineProvider
 {
   Machine? _machine;
-  IMachineStatusSink? _sink;
   Timer? _timer;
+  CancellationTokenSource? _lifetimeCts;
   bool _stopped = true;
+
+  // Resolved per publication so a status racing teardown is dropped rather than delivered to a sink
+  // from a previous session.
+  MachineStatusPublisher? _publisher;
+
+  // Cancelled by StopAsync. Hand this to every publication so a sink applying backpressure cannot
+  // keep StopAsync waiting; a token cancelled only on disconnect would not help shutdown at all.
+  CancellationToken LifetimeToken => _lifetimeCts?.Token ?? CancellationToken.None;
 
   public string MachineType => "Custom";
 
-  public ValueTask PauseJobAsync(CancellationToken cancellationToken = default) => SendJobCommand("pause");
-  public ValueTask ResumeJobAsync(CancellationToken cancellationToken = default) => SendJobCommand("resume");
-  public ValueTask CancelJobAsync(CancellationToken cancellationToken = default) => SendJobCommand("cancel");
+  public ValueTask PauseJobAsync(CancellationToken cancellationToken = default) => SendJobCommand("pause", cancellationToken);
+  public ValueTask ResumeJobAsync(CancellationToken cancellationToken = default) => SendJobCommand("resume", cancellationToken);
+  public ValueTask CancelJobAsync(CancellationToken cancellationToken = default) => SendJobCommand("cancel", cancellationToken);
 
   public ValueTask StartAsync(Machine machine, int intervalMs, IMachineStatusSink sink, CancellationToken cancellationToken = default)
   {
     _machine = machine;
-    _sink = sink;
+
+    _lifetimeCts?.Cancel();
+    _lifetimeCts?.Dispose();
+    _lifetimeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+
+    _publisher = new MachineStatusPublisher(() => _stopped ? null : sink, machine.Id, log);
 
     _timer?.Dispose();
     _timer = new Timer(intervalMs) { AutoReset = true };
@@ -157,16 +175,33 @@ public sealed class CustomMachineProvider(Func<HttpClient> httpClientFactory) : 
     return ValueTask.CompletedTask;
   }
 
-  public ValueTask StopAsync(CancellationToken cancellationToken = default)
+  public async ValueTask StopAsync(CancellationToken cancellationToken = default)
   {
     if (_stopped)
-      return ValueTask.CompletedTask;
+      return;
 
     _stopped = true;
     _timer?.Dispose();
     _timer = null;
-    _sink = null;
-    return ValueTask.CompletedTask;
+
+    // Commit shutdown first so in-flight publications see the cancellation, then wait for them to
+    // unwind. The wait is bounded so an unresponsive sink cannot stall a monitoring restart.
+    _lifetimeCts?.Cancel();
+    if (_publisher is not null)
+    {
+      using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+      try
+      {
+        await _publisher.DrainAsync(timeout.Token);
+      }
+      catch (OperationCanceledException)
+      {
+      }
+    }
+
+    _publisher = null;
+    _lifetimeCts?.Dispose();
+    _lifetimeCts = null;
   }
 
   public async ValueTask DisposeAsync() => await StopAsync();
@@ -175,17 +210,36 @@ public sealed class CustomMachineProvider(Func<HttpClient> httpClientFactory) : 
   {
     try
     {
-      var sink = _sink;
-      if (sink is null)
+      var publisher = _publisher;
+      if (publisher is null)
         return;
 
-      await sink.PublishAsync(await PollAsync());
+      // Retry anything a previous attempt failed to deliver, even while disconnected: a failed Offline
+      // status would otherwise never be re-emitted because no further status is produced.
+      if (publisher.NeedsRetry)
+      {
+        await publisher.RepublishAsync(LifetimeToken);
+        return;
+      }
+
+      await publisher.PublishAsync(await PollAsync(), LifetimeToken);
     }
     catch
     {
       // A timer callback is the one place an exception could still reach the host.
       // Swallow it and let the next tick retry.
     }
+  }
+
+  async Task MarkOfflineAsync()
+  {
+    var publisher = _publisher;
+    if (publisher is null)
+      return;
+
+    // Drain first so a status captured before the disconnect cannot be delivered after Offline.
+    await publisher.DrainAsync(LifetimeToken);
+    await publisher.PublishOfflineAsync(LifetimeToken);
   }
 
   async Task<MachineStatus> PollAsync()
@@ -207,8 +261,14 @@ Notes on the polling contract:
 
 - `intervalMs` is the polling rate in **milliseconds**.
 - If the provider supports real-time communication (WebSocket, MQTT, etc.), emit updates as they
-  arrive. When the machine is idle and no updates are incoming, periodically re-emit the last status
-  at `intervalMs` so Overseer does not mark the machine offline.
+  arrive and periodically refresh or re-emit while connected at `intervalMs`.
+- When a machine cannot be reached or its connection drops, emit a `MachineStatus` with
+  `State = MachineState.Offline` (do not keep re-emitting a stale online status while disconnected).
+- Always pass a provider-lifetime token to the publisher, and cancel it in `StopAsync`. A publication
+  that cannot be cancelled is a shutdown hang waiting to happen.
+- Check `NeedsRetry` from your timer and call `RepublishAsync`. A publication that fails while the
+  machine is disconnected will never be superseded by a newer status, so without a retry the host keeps
+  showing the machine as online for the whole outage.
 - `StopAsync` must be idempotent and must tear down every timer, socket, and background task.
 - Never let an exception escape a timer callback or receive loop.
 
@@ -244,6 +304,8 @@ Machines support the following optional features:
 - [ ] `MachineType` matches the `[MachineType]` attribute on the machine class
 - [ ] `IMachineConfigurationProvider` implemented for the same machine type
 - [ ] Statuses are published through the sink, never an event
+- [ ] Statuses go through `MachineStatusPublisher`, with a provider-lifetime token that `StopAsync` cancels
+- [ ] `NeedsRetry` is checked from the timer so a failed publication (especially `Offline`) is retried
 - [ ] Timers and sockets are torn down in `StopAsync` / `DisposeAsync`
 - [ ] Machine properties (if used) are properly documented
 

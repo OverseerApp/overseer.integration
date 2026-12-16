@@ -6,7 +6,7 @@ namespace Overseer.Server.Integration;
 /// The entry point a plugin implements. Exactly one non-abstract implementation must be named by the
 /// plugin's <c>plugin.json</c> manifest.
 ///
-/// The host calls <see cref="InitializeAsync"/> once after loading the plugin, then
+/// The host calls <see cref="Initialize"/> once after loading the plugin, then
 /// <see cref="StartAsync"/> when the plugin is enabled, and <see cref="StopAsync"/> when it is
 /// disabled, updated, or uninstalled. After <see cref="StopAsync"/> completes the host releases every
 /// reference it holds so the plugin's assemblies can be unloaded.
@@ -27,6 +27,10 @@ public interface IOverseerPlugin : IAsyncDisposable
   /// <summary>
   /// Called when the plugin is disabled, updated, or uninstalled. Must stop every provider the plugin
   /// handed out and release all resources. Must be idempotent and must not throw.
+  ///
+  /// Recent hosts stop the providers and analyzers they currently track before calling this, but a
+  /// plugin must not depend on that: anything the host does not hold a reference to, and anything on
+  /// an older host, is released only here.
   /// </summary>
   ValueTask StopAsync(CancellationToken cancellationToken = default);
 

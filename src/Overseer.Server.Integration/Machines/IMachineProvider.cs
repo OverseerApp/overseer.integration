@@ -27,15 +27,25 @@ public interface IMachineProvider : IAsyncDisposable
   /// <param name="cancellationToken">Cancelled when the provider is being stopped.</param>
   /// <remarks>
   /// If the provider supports real-time communication (WebSocket, MQTT, etc.) it should emit updates
-  /// as they arrive. When the machine is idle and no updates are incoming, it should periodically
-  /// re-emit its last status at <paramref name="intervalMs"/> so Overseer does not mark the machine
-  /// offline.
+  /// as they arrive, and periodically refresh or re-emit while connected at <paramref name="intervalMs"/>.
+  /// When a machine cannot be reached or its connection drops, the provider must emit a status with
+  /// <see cref="MachineState.Offline"/> so Overseer reflects that the machine is unreachable.
+  ///
+  /// Statuses arriving from more than one place (push messages, a heartbeat timer, a disconnect path)
+  /// must not be published directly: a publication suspended on the sink can resume after a newer one
+  /// and leave the host showing a connected printer. Publish through <see cref="MachineStatusPublisher"/>,
+  /// which serializes delivery against deduplication and offline transitions, and give it a token that
+  /// <see cref="StopAsync"/> cancels so a slow sink cannot delay shutdown.
   /// </remarks>
   ValueTask StartAsync(Machine machine, int intervalMs, IMachineStatusSink sink, CancellationToken cancellationToken = default);
 
   /// <summary>
   /// Stops monitoring the machine and releases any connection or timer resources. Must be idempotent.
   /// </summary>
+  /// <remarks>
+  /// Must return even when a sink is still awaiting a previous publication: cancel the token handed to
+  /// those publications and wait for them to unwind rather than waiting on them uninterruptibly.
+  /// </remarks>
   ValueTask StopAsync(CancellationToken cancellationToken = default);
 
   /// <summary>

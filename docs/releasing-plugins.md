@@ -15,30 +15,28 @@ You can use the
 [Overseer Print Guard release workflow](https://github.com/OverseerApp/overseer.print-guard/blob/main/.github/workflows/release.yml)
 as an example of how to automate your build process.
 
-### Building Your Plugin
+### Building and Publishing Your Plugin
 
-1. Build your C# library in production mode:
+1. Publish your C# library in `Release` mode so NuGet runtime dependencies and `.deps.json` are included:
    ```bash
-   dotnet build -c Release
+   dotnet publish -c Release -o ./publish
    ```
 
-2. The build output will be located in your project's `bin/Release` directory.
+2. The publish output will be located in the `./publish` directory.
 
 ### Creating a Release Package
 
-1. Create a zip archive containing the build output from your plugin.
-2. Place all the build artifacts in the **root** of the zip archive (not in a subdirectory).
-3. Include your `plugin.json` manifest in the **root** of the zip archive alongside the assembly.
+1. Copy your `plugin.json` manifest (with `.version` matching the release version) into `./publish/plugin.json`.
    Overseer reads the manifest to find the entry point, validate the contract range, and check the
    declared capabilities before loading any code. A package without a manifest will not install.
+2. Create a zip archive containing the contents of `./publish` at the **root** of the zip archive (not inside a subdirectory).
 
 ### Publishing on GitHub
 
-1. Create a new GitHub release in your plugin's repository.
-2. Add the zip archive as an artifact to the release.
-3. Use semantic versioning for your release tag (e.g., `v1.0.0`).
-4. Publish the package's SHA-256 checksum, either in the release body or as a separate asset. The
-   reference workflow emits it as `Package SHA-256: <hash>` in the release body:
+1. Create a new GitHub release in your plugin's repository using semantic versioning for the tag (e.g., `v1.0.0`).
+2. Attach **only one** `.zip` archive as a release asset. Overseer reads the SHA-256 digest that GitHub
+   computes for that zip asset and verifies the downloaded package against it before extracting.
+3. Optionally include the package's SHA-256 checksum in the release notes for human verification:
 
    ```bash
    sha256sum Overseer.MyPlugin-v1.0.0.zip | cut -d' ' -f1
@@ -50,23 +48,20 @@ To make your plugin discoverable and available in Overseer:
 
 1. Create a pull request in the
    [Overseer Plugin Registry](https://github.com/OverseerApp/overseer.plugin-registry) repository.
-2. Add an entry with your plugin's `name`, `author`, `description`, `license`, `githubRepository`,
-   and the `contract` range your plugin supports (for example `"2"`).
-3. Add the `sha256` of the published zip. Overseer verifies the downloaded package against this value
-   before extracting it, and a package is never trusted to provide its own checksum.
-4. Once your PR is merged, your plugin will be available in Overseer for all users.
+2. Add an entry to `plugins.json` with your plugin's `id` (matching `id` in `plugin.json`), `name`,
+   `author`, `description`, `license`, `githubRepository`, and the `contract` major version or range
+   your plugin supports (for example `"2"`).
+3. Once your PR is merged, your plugin will be available in Overseer for all users, and Overseer will
+   automatically discover new GitHub releases and verify each release asset's SHA-256 digest from GitHub.
 
 ```json
 {
+  "id": "overseer.myplugin",
   "name": "My Plugin",
   "author": "You",
   "description": "What the plugin does.",
   "license": "AGPL-3.0",
   "githubRepository": "https://github.com/you/overseer.myplugin",
-  "contract": "2",
-  "sha256": "lowercase hex digest of the release zip"
+  "contract": "2"
 }
 ```
-
-> Because the checksum is pinned in the registry, re-uploading a release asset requires updating the
-> registry entry too. Tag a new version instead of overwriting an existing release.

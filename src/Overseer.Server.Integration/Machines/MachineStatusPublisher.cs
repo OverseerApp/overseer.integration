@@ -1,0 +1,329 @@
+namespace Overseer.Server.Integration.Machines;
+
+/// <summary>
+/// Serializes status publication for a single machine so that deduplication, delivery, and the cached
+/// "last published" snapshot cannot interleave.
+///
+/// Providers that publish from more than one place (a push/message handler, a heartbeat or keepalive
+/// timer, and a disconnect path) cannot get this right with a plain lock: a lock cannot be held across
+/// the <see langword="await"/> on the sink, so a slow publication resumes after a newer one and
+/// overwrites the cache with stale state. That is the race this type removes.
+///
+/// Guarantees:
+/// <list type="bullet">
+/// <item><description>At most one publication is in flight per instance, and the cache is only updated
+/// by the publication that actually reached the sink.</description></item>
+/// <item><description>A request superseded by a newer one before it reaches the sink is dropped rather
+/// than delivered, so a status captured before a disconnect can never be emitted after
+/// <see cref="MachineState.Offline"/>.</description></item>
+/// <item><description>A publication that fails is remembered, so the caller can retry it later even
+/// when the connection is gone and no new status would otherwise be produced.</description></item>
+/// </list>
+/// </summary>
+/// <remarks>
+/// The sink is supplied as a factory rather than a fixed instance because a provider clears its sink
+/// when stopping and installs a new one on restart; resolving it per publication means a publication
+/// that races teardown is dropped instead of being delivered to a retired sink.
+/// </remarks>
+public sealed class MachineStatusPublisher
+{
+  readonly Func<IMachineStatusSink?> _sinkProvider;
+  readonly IPluginLogger? _log;
+  readonly SemaphoreSlim _gate = new(1, 1);
+  readonly object _stateLock = new();
+
+  /// <summary>
+  /// Identifies the newest request. Every request takes a fresh value and records its own state under the
+  /// same lock, so a request whose value is no longer the newest has been superseded.
+  /// </summary>
+  long _newestRequested;
+  int _inFlight;
+  TaskCompletionSource? _idleSource;
+
+  MachineStatus? _lastPublished;
+  MachineStatus? _lastRequested;
+  bool _retryPending;
+
+  /// <param name="sinkProvider">
+  /// Resolves the sink to publish to, or <see langword="null"/> when the provider is not running.
+  /// Called once per attempted publication.
+  /// </param>
+  /// <param name="machineId">The id stamped onto statuses produced by <see cref="PublishOfflineAsync"/>.</param>
+  /// <param name="log">Optional logger used to record failed publications.</param>
+  public MachineStatusPublisher(Func<IMachineStatusSink?> sinkProvider, int machineId, IPluginLogger? log = null)
+  {
+    ArgumentNullException.ThrowIfNull(sinkProvider);
+
+    _sinkProvider = sinkProvider;
+    MachineId = machineId;
+    _log = log;
+  }
+
+  /// <summary>
+  /// The id of the machine this publisher reports for.
+  /// </summary>
+  public int MachineId { get; }
+
+  /// <summary>
+  /// The most recent status the sink accepted, or <see langword="null"/> if nothing has been delivered
+  /// since the last <see cref="Reset"/>.
+  /// </summary>
+  public MachineStatus? LastPublished
+  {
+    get
+    {
+      lock (_stateLock)
+        return _lastPublished;
+    }
+  }
+
+  /// <summary>
+  /// The most recent status handed to this publisher, whether or not it reached the sink. This is what
+  /// <see cref="RepublishAsync"/> re-delivers.
+  /// </summary>
+  public MachineStatus? LastRequested
+  {
+    get
+    {
+      lock (_stateLock)
+        return _lastRequested;
+    }
+  }
+
+  /// <summary>
+  /// True when the newest requested status never reached the sink and should be retried. A provider's
+  /// timer should call <see cref="RepublishAsync"/> whenever this is set, regardless of whether the
+  /// machine is still connected: an <see cref="MachineState.Offline"/> status that failed to publish is
+  /// exactly the case where no further status would arrive on its own.
+  /// </summary>
+  public bool NeedsRetry
+  {
+    get
+    {
+      lock (_stateLock)
+        return _retryPending;
+    }
+  }
+
+  /// <summary>
+  /// Publishes <paramref name="status"/>, unless a newer status has already been requested or the same
+  /// status was already delivered.
+  /// </summary>
+  /// <param name="status">The snapshot to deliver.</param>
+  /// <param name="cancellationToken">
+  /// A token tied to the <em>provider's lifetime</em>, not to the individual connection. Shutdown
+  /// cancels it so a sink applying backpressure cannot keep <c>StopAsync</c> waiting; a token that is
+  /// only cancelled on disconnect would leave shutdown blocked.
+  /// </param>
+  /// <returns>
+  /// <see langword="true"/> when the status was delivered or deliberately suppressed (already delivered,
+  /// or superseded by a newer one). <see langword="false"/> when it was not delivered and
+  /// <see cref="NeedsRetry"/> now requests it.
+  /// </returns>
+  public ValueTask<bool> PublishAsync(MachineStatus status, CancellationToken cancellationToken = default)
+  {
+    ArgumentNullException.ThrowIfNull(status);
+    return new ValueTask<bool>(PublishCoreAsync(status, cancellationToken));
+  }
+
+  /// <summary>
+  /// Publishes an <see cref="MachineState.Offline"/> status for <see cref="MachineId"/>.
+  /// </summary>
+  /// <inheritdoc cref="PublishAsync" path="/returns"/>
+  public ValueTask<bool> PublishOfflineAsync(CancellationToken cancellationToken = default) =>
+    new(PublishCoreAsync(new MachineStatus { MachineId = MachineId, State = MachineState.Offline }, cancellationToken));
+
+  /// <summary>
+  /// Re-delivers <see cref="LastRequested"/> after a failed publication. Does nothing when nothing is
+  /// pending, so it is safe to call unconditionally from a timer.
+  /// </summary>
+  /// <inheritdoc cref="PublishAsync" path="/returns"/>
+  public async ValueTask<bool> RepublishAsync(CancellationToken cancellationToken = default)
+  {
+    MachineStatus? pending;
+    long generation;
+    lock (_stateLock)
+    {
+      if (!_retryPending || _lastRequested is null)
+        return true;
+
+      pending = _lastRequested;
+      generation = _newestRequested;
+    }
+
+    return await PublishCoreAsync(pending, cancellationToken, suppressDuplicates: false, expectedGeneration: generation)
+      .ConfigureAwait(false);
+  }
+
+  /// <summary>
+  /// Re-emits <see cref="LastRequested"/> even if the sink already received it. Use this from a timer to
+  /// satisfy the contract that a real-time provider periodically refreshes its status while connected;
+  /// <see cref="PublishAsync"/> would suppress an unchanged snapshot.
+  /// </summary>
+  /// <inheritdoc cref="PublishAsync" path="/returns"/>
+  public ValueTask<bool> RefreshAsync(CancellationToken cancellationToken = default)
+  {
+    MachineStatus? current;
+    long generation;
+    lock (_stateLock)
+    {
+      current = _lastRequested;
+      generation = _newestRequested;
+    }
+
+    return current is null
+      ? new ValueTask<bool>(true)
+      : new ValueTask<bool>(PublishCoreAsync(current, cancellationToken, suppressDuplicates: false, expectedGeneration: generation));
+  }
+
+  /// <summary>
+  /// Clears cached state so a restart does not suppress the first status as a duplicate of the previous
+  /// session's last one.
+  /// </summary>
+  public void Reset()
+  {
+    lock (_stateLock)
+    {
+      _lastPublished = null;
+      _lastRequested = null;
+      _retryPending = false;
+    }
+  }
+
+  /// <summary>
+  /// Waits until no publication is in flight. Call this before tearing a session down, or before
+  /// publishing <see cref="MachineState.Offline"/>, so an outstanding online status cannot be delivered
+  /// after the offline transition.
+  /// </summary>
+  public ValueTask DrainAsync(CancellationToken cancellationToken = default)
+  {
+    TaskCompletionSource waiter;
+    lock (_stateLock)
+    {
+      if (_inFlight == 0)
+        return default;
+
+      waiter = _idleSource ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    return new ValueTask(waiter.Task.WaitAsync(cancellationToken));
+  }
+
+  /// <param name="expectedGeneration">
+  /// Set by the replay paths to the generation captured with the snapshot. The replay is rejected unless
+  /// that generation is still the newest, so a retry cannot resurrect a snapshot a later request replaced.
+  /// </param>
+  async Task<bool> PublishCoreAsync(
+    MachineStatus status,
+    CancellationToken cancellationToken,
+    bool suppressDuplicates = true,
+    long? expectedGeneration = null)
+  {
+    // Request order is the order the sink must see. The generation and the state describing that request
+    // are recorded together under one lock: a separate increment outside the lock let a caller paused
+    // between the two steps rewind the newest-request marker to an older request and deliver a status
+    // captured before a disconnect after the offline transition.
+    long sequence;
+    lock (_stateLock)
+    {
+      // A replay captured its snapshot and generation together. If anything was requested since, that
+      // newer request owns the state now and the replay must not displace it.
+      if (expectedGeneration is not null && expectedGeneration.Value != _newestRequested)
+        return true;
+
+      sequence = ++_newestRequested;
+      _lastRequested = status;
+      _retryPending = true;
+      _inFlight++;
+    }
+
+    try
+    {
+      await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+      try
+      {
+        // Superseded while queued: a newer request owns the transition now, and delivering this older
+        // snapshot would move the host's view of the machine backwards.
+        lock (_stateLock)
+        {
+          if (sequence != _newestRequested)
+            return true;
+        }
+
+        MachineStatus? lastPublished;
+        lock (_stateLock)
+          lastPublished = _lastPublished;
+
+        // Redundant-update suppression, decided from what the sink actually received rather than from
+        // whatever the caller last remembered. Refresh bypasses it on purpose: a heartbeat must re-emit
+        // an unchanged snapshot.
+        if (suppressDuplicates && lastPublished is not null && lastPublished.Equals(status))
+        {
+          // Only the newest request may settle the retry flag; a newer request waiting behind the gate
+          // has already asked for its own status to be retried, and clearing that here would silently
+          // abandon a failed Offline delivery.
+          lock (_stateLock)
+          {
+            if (sequence == _newestRequested)
+              _retryPending = false;
+          }
+
+          return true;
+        }
+
+        var sink = _sinkProvider();
+        if (sink is null)
+          return false;
+
+        try
+        {
+          await sink.PublishAsync(status, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+          // Shutdown won this race. Leave the retry flag set: if the provider is restarted rather than
+          // disposed, the next session must still deliver the status.
+          return false;
+        }
+        catch (Exception ex)
+        {
+          _log?.Warn($"Status publication failed: {ex.Message}");
+          return false;
+        }
+
+        // Only a publication that reached the sink commits the cache, and it always does: the cache must
+        // mirror what the sink last received, otherwise a newer request equal to a stale cache would be
+        // suppressed as a duplicate and leave the host showing a status that is no longer true. Clearing
+        // the retry flag is the one thing that belongs to the newest request alone.
+        lock (_stateLock)
+        {
+          _lastPublished = status;
+          if (sequence == _newestRequested)
+            _retryPending = false;
+        }
+
+        return true;
+      }
+      finally
+      {
+        _gate.Release();
+      }
+    }
+    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+    {
+      return false;
+    }
+    finally
+    {
+      lock (_stateLock)
+      {
+        if (--_inFlight == 0 && _idleSource is not null)
+        {
+          var waiter = _idleSource;
+          _idleSource = null;
+          waiter.TrySetResult();
+        }
+      }
+    }
+  }
+}
