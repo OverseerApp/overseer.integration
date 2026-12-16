@@ -27,9 +27,9 @@ public interface IMachineProvider : IAsyncDisposable
   /// <param name="cancellationToken">Cancelled when the provider is being stopped.</param>
   /// <remarks>
   /// If the provider supports real-time communication (WebSocket, MQTT, etc.) it should emit updates
-  /// as they arrive. When the machine is idle and no updates are incoming, it should periodically
-  /// re-emit its last status at <paramref name="intervalMs"/> so Overseer does not mark the machine
-  /// offline.
+  /// as they arrive, and periodically refresh or re-emit while connected at <paramref name="intervalMs"/>.
+  /// When a machine cannot be reached or its connection drops, the provider must emit a status with
+  /// <see cref="MachineState.Offline"/> so Overseer reflects that the machine is unreachable.
   /// </remarks>
   ValueTask StartAsync(Machine machine, int intervalMs, IMachineStatusSink sink, CancellationToken cancellationToken = default);
 

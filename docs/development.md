@@ -73,7 +73,8 @@ Key rules:
 - `Initialize` must not perform I/O. Store the `IPluginContext` for later.
 - `CreateProvider` / `CreateConfigurationProvider` return `null` for machine types the plugin does
   not serve. The host calls them whenever a machine of your type is configured.
-- `StopAsync` and `DisposeAsync` must stop every provider the plugin handed out and must not throw.
+- `StopAsync` and `DisposeAsync` release any shared plugin-level resources (the host stops active
+  providers and analyzers it manages before shutting down the plugin) and must not throw.
 
 ## `IPluginContext`
 
@@ -134,8 +135,8 @@ in real-time.
 - [ ] Class library targeting a compatible framework with a `PackageReference` to `Overseer.Server.Integration` 2.x
 - [ ] Entry point class is `public sealed` and implements `IOverseerPlugin`
 - [ ] `plugin.json` at the repo root matches the entry assembly and type
-- [ ] Release zip contains the build output **and** `plugin.json` at the zip root
-- [ ] Release publishes the package SHA-256 (the registry stores it for install verification)
+- [ ] Release zip contains the published output (`dotnet publish`) **and** `plugin.json` at the zip root
+- [ ] GitHub release contains a single `.zip` asset (Overseer verifies its SHA-256 digest from GitHub's release metadata)
 - [ ] No `IPluginConfiguration` / DI registrations remain
 
 ---

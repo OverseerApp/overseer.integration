@@ -207,8 +207,9 @@ Notes on the polling contract:
 
 - `intervalMs` is the polling rate in **milliseconds**.
 - If the provider supports real-time communication (WebSocket, MQTT, etc.), emit updates as they
-  arrive. When the machine is idle and no updates are incoming, periodically re-emit the last status
-  at `intervalMs` so Overseer does not mark the machine offline.
+  arrive and periodically refresh or re-emit while connected at `intervalMs`.
+- When a machine cannot be reached or its connection drops, emit a `MachineStatus` with
+  `State = MachineState.Offline` (do not keep re-emitting a stale online status while disconnected).
 - `StopAsync` must be idempotent and must tear down every timer, socket, and background task.
 - Never let an exception escape a timer callback or receive loop.
 
