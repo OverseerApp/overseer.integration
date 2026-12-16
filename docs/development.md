@@ -73,8 +73,9 @@ Key rules:
 - `Initialize` must not perform I/O. Store the `IPluginContext` for later.
 - `CreateProvider` / `CreateConfigurationProvider` return `null` for machine types the plugin does
   not serve. The host calls them whenever a machine of your type is configured.
-- `StopAsync` and `DisposeAsync` release any shared plugin-level resources (the host stops active
-  providers and analyzers it manages before shutting down the plugin) and must not throw.
+- `StopAsync` and `DisposeAsync` must stop every provider the plugin handed out and must not throw.
+  Recent hosts also stop the providers and analyzers they track, but do not rely on it — anything the
+  host has no reference to is released only by your own teardown.
 
 ## `IPluginContext`
 

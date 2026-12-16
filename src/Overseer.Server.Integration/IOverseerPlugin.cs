@@ -25,9 +25,12 @@ public interface IOverseerPlugin : IAsyncDisposable
   ValueTask StartAsync(CancellationToken cancellationToken = default);
 
   /// <summary>
-  /// Called when the plugin is disabled, updated, or uninstalled. The host stops active providers
-  /// and analyzers it manages before calling this; release any shared plugin-level resources here.
-  /// Must be idempotent and must not throw.
+  /// Called when the plugin is disabled, updated, or uninstalled. Must stop every provider the plugin
+  /// handed out and release all resources. Must be idempotent and must not throw.
+  ///
+  /// Recent hosts stop the providers and analyzers they currently track before calling this, but a
+  /// plugin must not depend on that: anything the host does not hold a reference to, and anything on
+  /// an older host, is released only here.
   /// </summary>
   ValueTask StopAsync(CancellationToken cancellationToken = default);
 

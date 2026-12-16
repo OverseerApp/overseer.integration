@@ -73,13 +73,18 @@ jobs:
             }
           }
 
-          if ($version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
+          # Full SemVer, so identifiers are validated rather than merely pattern-matched: leading zeros
+          # and empty identifiers are rejected, and build metadata is accepted.
+          $semver = '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$'
+
+          if ($version -notmatch $semver) {
             Write-Error "Invalid semantic version: '$version'"
             exit 1
           }
 
-          # Detect if this is a prerelease version (contains - followed by prerelease identifiers)
-          $isPrerelease = $version -match '-'
+          # Detect if this is a prerelease version. Build metadata is stripped first, because a hyphen
+          # inside build metadata (e.g. 1.2.3+build-5) is not a prerelease separator.
+          $isPrerelease = ($version -replace '\+.*$', '').Contains('-')
 
           Write-Host "Final version: $version"
           Write-Host "Is prerelease: $isPrerelease"
