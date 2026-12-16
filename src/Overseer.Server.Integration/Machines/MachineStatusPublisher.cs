@@ -32,7 +32,10 @@ public sealed class MachineStatusPublisher
   readonly SemaphoreSlim _gate = new(1, 1);
   readonly object _stateLock = new();
 
-  long _sequence;
+  /// <summary>
+  /// Identifies the newest request. Every request takes a fresh value and records its own state under the
+  /// same lock, so a request whose value is no longer the newest has been superseded.
+  /// </summary>
   long _newestRequested;
   int _inFlight;
   TaskCompletionSource? _idleSource;
@@ -138,15 +141,18 @@ public sealed class MachineStatusPublisher
   public async ValueTask<bool> RepublishAsync(CancellationToken cancellationToken = default)
   {
     MachineStatus? pending;
+    long generation;
     lock (_stateLock)
     {
       if (!_retryPending || _lastRequested is null)
         return true;
 
       pending = _lastRequested;
+      generation = _newestRequested;
     }
 
-    return await PublishCoreAsync(pending, cancellationToken, suppressDuplicates: false).ConfigureAwait(false);
+    return await PublishCoreAsync(pending, cancellationToken, suppressDuplicates: false, expectedGeneration: generation)
+      .ConfigureAwait(false);
   }
 
   /// <summary>
@@ -158,12 +164,16 @@ public sealed class MachineStatusPublisher
   public ValueTask<bool> RefreshAsync(CancellationToken cancellationToken = default)
   {
     MachineStatus? current;
+    long generation;
     lock (_stateLock)
+    {
       current = _lastRequested;
+      generation = _newestRequested;
+    }
 
     return current is null
       ? new ValueTask<bool>(true)
-      : new ValueTask<bool>(PublishCoreAsync(current, cancellationToken, suppressDuplicates: false));
+      : new ValueTask<bool>(PublishCoreAsync(current, cancellationToken, suppressDuplicates: false, expectedGeneration: generation));
   }
 
   /// <summary>
@@ -199,15 +209,29 @@ public sealed class MachineStatusPublisher
     return new ValueTask(waiter.Task.WaitAsync(cancellationToken));
   }
 
-  async Task<bool> PublishCoreAsync(MachineStatus status, CancellationToken cancellationToken, bool suppressDuplicates = true)
+  /// <param name="expectedGeneration">
+  /// Set by the replay paths to the generation captured with the snapshot. The replay is rejected unless
+  /// that generation is still the newest, so a retry cannot resurrect a snapshot a later request replaced.
+  /// </param>
+  async Task<bool> PublishCoreAsync(
+    MachineStatus status,
+    CancellationToken cancellationToken,
+    bool suppressDuplicates = true,
+    long? expectedGeneration = null)
   {
-    // Request order is the order the sink must see. Recording the request before waiting for the gate
-    // is what lets a later request (typically Offline) invalidate an earlier one still queued behind it.
-    var sequence = Interlocked.Increment(ref _sequence);
-    Volatile.Write(ref _newestRequested, sequence);
-
+    // Request order is the order the sink must see. The generation and the state describing that request
+    // are recorded together under one lock: a separate increment outside the lock let a caller paused
+    // between the two steps rewind the newest-request marker to an older request and deliver a status
+    // captured before a disconnect after the offline transition.
+    long sequence;
     lock (_stateLock)
     {
+      // A replay captured its snapshot and generation together. If anything was requested since, that
+      // newer request owns the state now and the replay must not displace it.
+      if (expectedGeneration is not null && expectedGeneration.Value != _newestRequested)
+        return true;
+
+      sequence = ++_newestRequested;
       _lastRequested = status;
       _retryPending = true;
       _inFlight++;
@@ -220,8 +244,11 @@ public sealed class MachineStatusPublisher
       {
         // Superseded while queued: a newer request owns the transition now, and delivering this older
         // snapshot would move the host's view of the machine backwards.
-        if (sequence != Volatile.Read(ref _newestRequested))
-          return true;
+        lock (_stateLock)
+        {
+          if (sequence != _newestRequested)
+            return true;
+        }
 
         MachineStatus? lastPublished;
         lock (_stateLock)
@@ -232,8 +259,14 @@ public sealed class MachineStatusPublisher
         // an unchanged snapshot.
         if (suppressDuplicates && lastPublished is not null && lastPublished.Equals(status))
         {
+          // Only the newest request may settle the retry flag; a newer request waiting behind the gate
+          // has already asked for its own status to be retried, and clearing that here would silently
+          // abandon a failed Offline delivery.
           lock (_stateLock)
-            _retryPending = false;
+          {
+            if (sequence == _newestRequested)
+              _retryPending = false;
+          }
 
           return true;
         }
@@ -258,15 +291,15 @@ public sealed class MachineStatusPublisher
           return false;
         }
 
-        // Only the publication that reached the sink may commit the cache, and only if nothing newer
-        // arrived while the sink was awaiting.
+        // Only a publication that reached the sink commits the cache, and it always does: the cache must
+        // mirror what the sink last received, otherwise a newer request equal to a stale cache would be
+        // suppressed as a duplicate and leave the host showing a status that is no longer true. Clearing
+        // the retry flag is the one thing that belongs to the newest request alone.
         lock (_stateLock)
         {
-          if (sequence == Volatile.Read(ref _newestRequested))
-          {
-            _lastPublished = status;
+          _lastPublished = status;
+          if (sequence == _newestRequested)
             _retryPending = false;
-          }
         }
 
         return true;

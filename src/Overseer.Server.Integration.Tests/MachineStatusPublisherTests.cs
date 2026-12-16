@@ -46,6 +46,26 @@ public class MachineStatusPublisherTests
 
   static TaskCompletionSource OpenGate() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+  /// <summary>
+  /// Runs <paramref name="actions"/> on separate workers released at the same instant, so the publisher's
+  /// lock boundaries are actually contended. Awaiting the publishes in sequence would never interleave
+  /// them and could not catch a registration race.
+  /// </summary>
+  static async Task<bool[]> RaceAsync(params Func<ValueTask<bool>>[] actions)
+  {
+    using var start = new SemaphoreSlim(0);
+    var workers = actions
+      .Select(action => Task.Run(async () =>
+      {
+        await start.WaitAsync();
+        return await action();
+      }))
+      .ToArray();
+
+    start.Release(actions.Length);
+    return await Task.WhenAll(workers);
+  }
+
   [Fact]
   public async Task Delivers_the_first_status()
   {
@@ -266,5 +286,71 @@ public class MachineStatusPublisherTests
     Assert.NotEmpty(sink.Delivered);
     Assert.Equal(MachineState.Operational, publisher.LastPublished!.State);
     Assert.False(publisher.NeedsRetry);
+  }
+
+  [Fact]
+  public async Task A_delivered_status_is_cached_even_when_a_newer_request_supersedes_it()
+  {
+    // Offline lands, Operational blocks in the sink, and a second Offline queues behind it. When
+    // Operational succeeds it is no longer the newest request, and skipping the cache update there left
+    // the cache at Offline - so the queued Offline was suppressed as a duplicate and the host was left
+    // showing Operational with no retry pending, for a printer that had disconnected.
+    var gate = OpenGate();
+    var calls = 0;
+    var (publisher, sink) = Create(async (_, ct) =>
+    {
+      // Only the Operational publication blocks, so the second Offline is still queued behind the gate
+      // when Operational commits.
+      if (Interlocked.Increment(ref calls) == 2)
+        await gate.Task.WaitAsync(ct);
+    });
+
+    Assert.True(await publisher.PublishOfflineAsync());
+
+    var operational = publisher.PublishAsync(Status(MachineState.Operational));
+    var offlineAgain = publisher.PublishOfflineAsync();
+    gate.SetResult();
+
+    Assert.True(await operational);
+    Assert.True(await offlineAgain);
+
+    // Operational really reached the sink, so it must be what the cache holds, and the Offline that
+    // superseded it must still be delivered rather than suppressed as a duplicate of the stale cache.
+    Assert.Equal(
+      [MachineState.Offline, MachineState.Operational, MachineState.Offline],
+      sink.Delivered.Select(s => s.State));
+    Assert.Equal(MachineState.Offline, publisher.LastPublished!.State);
+    Assert.False(publisher.NeedsRetry);
+  }
+
+  [Fact]
+  public async Task Concurrent_requests_all_resolve_without_losing_the_cache()
+  {
+    // Contending the lock boundaries from several workers at once. The registration order is genuinely
+    // nondeterministic here, so this pins the invariants that must hold whatever that order turns out to
+    // be: every caller is released, the cache always reflects a status that actually reached the sink,
+    // and nothing is left pending once a delivery succeeded.
+    for (var attempt = 0; attempt < 200; attempt++)
+    {
+      var (publisher, sink) = Create();
+
+      var actions = new List<Func<ValueTask<bool>>>();
+      for (var i = 1; i <= 6; i++)
+      {
+        var progress = i;
+        actions.Add(() => publisher.PublishAsync(Status(MachineState.Operational, progress: progress)));
+      }
+      actions.Add(() => publisher.PublishOfflineAsync());
+      actions.Add(() => publisher.RefreshAsync());
+
+      Assert.All(await RaceAsync([.. actions]), delivered => Assert.True(delivered));
+
+      Assert.NotEmpty(sink.Delivered);
+      Assert.NotNull(publisher.LastPublished);
+      Assert.NotNull(publisher.LastRequested);
+
+      // The cache must be a status the sink really received, never one that was dropped as superseded.
+      Assert.Contains(sink.Delivered, delivered => delivered.Equals(publisher.LastPublished));
+    }
   }
 }
