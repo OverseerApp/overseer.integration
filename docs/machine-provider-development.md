@@ -129,6 +129,12 @@ deduplication cache and serializes delivery, which matters as soon as a provider
 than one place (a push handler, a heartbeat timer, a disconnect path): a publication suspended on the
 sink otherwise resumes after a newer one and leaves the host showing a connected printer.
 
+Give the publisher the provider's **session** token, not just a lazy sink selector. A provider's sink
+field is shared by every session, so a callback dispatched before `StopAsync` can resume after
+`StartAsync` installed a replacement sink; a lazily-resolved selector would then hand it the *new*
+session's sink and a stale status would land in a live machine. The session token makes the publisher
+permanently dead once its session is cancelled, whatever the provider's fields look like afterwards.
+
 ```csharp
 // CustomMachineProvider.cs
 using Overseer.Server.Integration.Machines;
@@ -163,7 +169,10 @@ public sealed class CustomMachineProvider(IPluginLogger log, Func<HttpClient> ht
     _lifetimeCts?.Dispose();
     _lifetimeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 
-    _publisher = new MachineStatusPublisher(() => _stopped ? null : sink, machine.Id, log);
+    // The session token is what stops a publication dispatched before StopAsync from reaching a
+    // replacement session's sink. The lazy selector alone cannot do that: _stopped is cleared again
+    // by StartAsync, and sink is overwritten by it too.
+    _publisher = new MachineStatusPublisher(() => _stopped ? null : sink, LifetimeToken, machine.Id, log);
 
     _timer?.Dispose();
     _timer = new Timer(intervalMs) { AutoReset = true };
@@ -269,6 +278,11 @@ Notes on the polling contract:
 - Check `NeedsRetry` from your timer and call `RepublishAsync`. A publication that fails while the
   machine is disconnected will never be superseded by a newer status, so without a retry the host keeps
   showing the machine as online for the whole outage.
+- Pace a keep-alive from `LastDeliveredAt`, never from the moment a status was observed. `PublishAsync`
+  suppresses a status equal to the last one delivered, so a provider that resets its heartbeat clock on
+  every inbound notification can postpone `RefreshAsync` forever when the machine sends frequent
+  unchanged frames — the host then stops receiving updates for a connected, idle machine. `RefreshAsync`
+  bypasses suppression, and `LastDeliveredAt` only moves when the sink actually accepted something.
 - `StopAsync` must be idempotent and must tear down every timer, socket, and background task.
 - Never let an exception escape a timer callback or receive loop.
 
@@ -304,8 +318,9 @@ Machines support the following optional features:
 - [ ] `MachineType` matches the `[MachineType]` attribute on the machine class
 - [ ] `IMachineConfigurationProvider` implemented for the same machine type
 - [ ] Statuses are published through the sink, never an event
-- [ ] Statuses go through `MachineStatusPublisher`, with a provider-lifetime token that `StopAsync` cancels
+- [ ] Statuses go through `MachineStatusPublisher`, constructed with a session token that `StopAsync` cancels
 - [ ] `NeedsRetry` is checked from the timer so a failed publication (especially `Offline`) is retried
+- [ ] A keep-alive is paced from `LastDeliveredAt`, so suppressed duplicates cannot postpone it
 - [ ] Timers and sockets are torn down in `StopAsync` / `DisposeAsync`
 - [ ] Machine properties (if used) are properly documented
 
