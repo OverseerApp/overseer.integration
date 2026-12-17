@@ -24,6 +24,13 @@ namespace Overseer.Server.Integration.Machines;
 /// The sink is supplied as a factory rather than a fixed instance because a provider clears its sink
 /// when stopping and installs a new one on restart; resolving it per publication means a publication
 /// that races teardown is dropped instead of being delivered to a retired sink.
+///
+/// Resolving lazily is not sufficient on its own, which is why a session token is also required. A
+/// provider's sink field is shared by every session, so a callback dispatched before <c>StopAsync</c>
+/// can resume after <c>StartAsync</c> installed a replacement sink and cleared the provider's stopped
+/// flag; the factory would then hand back the <em>new</em> session's sink and a stale status would land
+/// in a live session. The token binds the publisher to one session: once cancelled, the publisher is
+/// permanently dead and cannot resolve any sink, however the provider's fields change underneath it.
 /// </remarks>
 public sealed class MachineStatusPublisher
 {
@@ -31,6 +38,7 @@ public sealed class MachineStatusPublisher
   readonly IPluginLogger? _log;
   readonly SemaphoreSlim _gate = new(1, 1);
   readonly object _stateLock = new();
+  readonly CancellationToken _sessionToken;
 
   /// <summary>
   /// Identifies the newest request. Every request takes a fresh value and records its own state under the
@@ -42,19 +50,30 @@ public sealed class MachineStatusPublisher
 
   MachineStatus? _lastPublished;
   MachineStatus? _lastRequested;
+  DateTime? _lastDeliveredAt;
   bool _retryPending;
 
   /// <param name="sinkProvider">
   /// Resolves the sink to publish to, or <see langword="null"/> when the provider is not running.
   /// Called once per attempted publication.
   /// </param>
+  /// <param name="sessionToken">
+  /// The provider's <em>session</em> lifetime token, cancelled by <c>StopAsync</c> and never by a
+  /// disconnect. Once it is cancelled this publisher is permanently dead: it will not resolve a sink,
+  /// even if the provider's fields are reused by a later session.
+  /// </param>
   /// <param name="machineId">The id stamped onto statuses produced by <see cref="PublishOfflineAsync"/>.</param>
   /// <param name="log">Optional logger used to record failed publications.</param>
-  public MachineStatusPublisher(Func<IMachineStatusSink?> sinkProvider, int machineId, IPluginLogger? log = null)
+  public MachineStatusPublisher(
+    Func<IMachineStatusSink?> sinkProvider,
+    CancellationToken sessionToken,
+    int machineId,
+    IPluginLogger? log = null)
   {
     ArgumentNullException.ThrowIfNull(sinkProvider);
 
     _sinkProvider = sinkProvider;
+    _sessionToken = sessionToken;
     MachineId = machineId;
     _log = log;
   }
@@ -102,6 +121,29 @@ public sealed class MachineStatusPublisher
     {
       lock (_stateLock)
         return _retryPending;
+    }
+  }
+
+  /// <summary>
+  /// True when this publisher's session has been cancelled, so it can never deliver again. A provider
+  /// that keeps a single long-lived publisher should stop using it once this is set.
+  /// </summary>
+  public bool IsSessionDead => _sessionToken.IsCancellationRequested;
+
+  /// <summary>
+  /// When the sink last actually accepted a status, or <see langword="null"/> if nothing has been
+  /// delivered yet.
+  ///
+  /// Providers use this to pace a keep-alive. A provider cannot pace off the moment a status was
+  /// <em>observed</em>, because <see cref="PublishAsync"/> suppresses a status equal to the last one
+  /// delivered: traffic that arrives more often than the polling interval would keep postponing the
+  /// refresh forever and the host would stop receiving updates for a connected machine.
+  /// </summary>
+  public DateTime? LastDeliveredAt {
+    get
+    {
+      lock (_stateLock)
+        return _lastDeliveredAt;
     }
   }
 
@@ -186,6 +228,7 @@ public sealed class MachineStatusPublisher
     {
       _lastPublished = null;
       _lastRequested = null;
+      _lastDeliveredAt = null;
       _retryPending = false;
     }
   }
@@ -226,6 +269,12 @@ public sealed class MachineStatusPublisher
     long sequence;
     lock (_stateLock)
     {
+      // A cancelled session is dead for good. Checked here, at registration, so a callback that was
+      // dispatched before StopAsync and only reaches the publisher afterwards cannot deliver into a
+      // replacement session that reused the provider's sink field.
+      if (_sessionToken.IsCancellationRequested)
+        return false;
+
       // A replay captured its snapshot and generation together. If anything was requested since, that
       // newer request owns the state now and the replay must not displace it.
       if (expectedGeneration is not null && expectedGeneration.Value != _newestRequested)
@@ -243,9 +292,13 @@ public sealed class MachineStatusPublisher
       try
       {
         // Superseded while queued: a newer request owns the transition now, and delivering this older
-        // snapshot would move the host's view of the machine backwards.
+        // snapshot would move the host's view of the machine backwards. The session may also have been
+        // cancelled while waiting, which retires this publisher just as surely.
         lock (_stateLock)
         {
+          if (_sessionToken.IsCancellationRequested)
+            return false;
+
           if (sequence != _newestRequested)
             return true;
         }
@@ -298,6 +351,7 @@ public sealed class MachineStatusPublisher
         lock (_stateLock)
         {
           _lastPublished = status;
+          _lastDeliveredAt = DateTime.UtcNow;
           if (sequence == _newestRequested)
             _retryPending = false;
         }
