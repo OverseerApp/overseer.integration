@@ -278,11 +278,13 @@ Notes on the polling contract:
 - Check `NeedsRetry` from your timer and call `RepublishAsync`. A publication that fails while the
   machine is disconnected will never be superseded by a newer status, so without a retry the host keeps
   showing the machine as online for the whole outage.
-- Pace a keep-alive from `LastDeliveredAt`, never from the moment a status was observed. `PublishAsync`
+- Pace a keep-alive from `TimeSinceLastDelivery`, never from the moment a status was observed. `PublishAsync`
   suppresses a status equal to the last one delivered, so a provider that resets its heartbeat clock on
   every inbound notification can postpone `RefreshAsync` forever when the machine sends frequent
   unchanged frames — the host then stops receiving updates for a connected, idle machine. `RefreshAsync`
-  bypasses suppression, and `LastDeliveredAt` only moves when the sink actually accepted something.
+  bypasses suppression, and the delivery clock only moves when the sink actually accepted something.
+  Pace on the monotonic `TimeSinceLastDelivery` rather than the wall-clock `LastDeliveredAt`: a backward
+  clock adjustment would otherwise make the elapsed time negative and stall the keep-alive.
 - `StopAsync` must be idempotent and must tear down every timer, socket, and background task.
 - Never let an exception escape a timer callback or receive loop.
 
@@ -320,7 +322,7 @@ Machines support the following optional features:
 - [ ] Statuses are published through the sink, never an event
 - [ ] Statuses go through `MachineStatusPublisher`, constructed with a session token that `StopAsync` cancels
 - [ ] `NeedsRetry` is checked from the timer so a failed publication (especially `Offline`) is retried
-- [ ] A keep-alive is paced from `LastDeliveredAt`, so suppressed duplicates cannot postpone it
+- [ ] A keep-alive is paced from `TimeSinceLastDelivery`, so suppressed duplicates cannot postpone it
 - [ ] Timers and sockets are torn down in `StopAsync` / `DisposeAsync`
 - [ ] Machine properties (if used) are properly documented
 

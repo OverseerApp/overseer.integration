@@ -51,6 +51,7 @@ public sealed class MachineStatusPublisher
   MachineStatus? _lastPublished;
   MachineStatus? _lastRequested;
   DateTime? _lastDeliveredAt;
+  long _lastDeliveredTimestamp;
   bool _retryPending;
 
   /// <param name="sinkProvider">
@@ -76,6 +77,17 @@ public sealed class MachineStatusPublisher
     _sessionToken = sessionToken;
     MachineId = machineId;
     _log = log;
+  }
+
+  /// <summary>
+  /// Creates a publisher that is not bound to a session. Kept so providers written against contract 2.0
+  /// keep compiling; such a publisher cannot tell that its provider was restarted, so a status captured
+  /// before a teardown can be delivered into a later session.
+  /// </summary>
+  [Obsolete("Pass the provider's session token so a publisher retired by StopAsync can never deliver into a replacement session.")]
+  public MachineStatusPublisher(Func<IMachineStatusSink?> sinkProvider, int machineId, IPluginLogger? log = null)
+    : this(sinkProvider, CancellationToken.None, machineId, log)
+  {
   }
 
   /// <summary>
@@ -132,18 +144,45 @@ public sealed class MachineStatusPublisher
 
   /// <summary>
   /// When the sink last actually accepted a status, or <see langword="null"/> if nothing has been
-  /// delivered yet.
+  /// delivered yet. Wall-clock time, so it is suitable for logging and diagnostics.
   ///
-  /// Providers use this to pace a keep-alive. A provider cannot pace off the moment a status was
-  /// <em>observed</em>, because <see cref="PublishAsync"/> suppresses a status equal to the last one
-  /// delivered: traffic that arrives more often than the polling interval would keep postponing the
-  /// refresh forever and the host would stop receiving updates for a connected machine.
+  /// Do not pace a keep-alive from this: a backward clock adjustment would make the elapsed time
+  /// negative and postpone keep-alives until the clock caught up. Use
+  /// <see cref="TimeSinceLastDelivery"/> for pacing.
   /// </summary>
   public DateTime? LastDeliveredAt {
     get
     {
       lock (_stateLock)
         return _lastDeliveredAt;
+    }
+  }
+
+  /// <summary>
+  /// How long it has been since the sink last actually accepted a status, measured on a monotonic
+  /// clock, or <see langword="null"/> if nothing has been delivered yet.
+  ///
+  /// Providers use this to pace a keep-alive. A provider cannot pace off the moment a status was
+  /// <em>observed</em>, because <see cref="PublishAsync"/> suppresses a status equal to the last one
+  /// delivered: traffic that arrives more often than the polling interval would keep postponing the
+  /// refresh forever and the host would stop receiving updates for a connected machine.
+  ///
+  /// Monotonic rather than wall-clock so an NTP correction or a manual clock change cannot stall the
+  /// keep-alive and make a connected, idle machine look offline.
+  /// </summary>
+  public TimeSpan? TimeSinceLastDelivery {
+    get
+    {
+      long timestamp;
+      lock (_stateLock)
+      {
+        if (_lastDeliveredTimestamp is 0)
+          return null;
+
+        timestamp = _lastDeliveredTimestamp;
+      }
+
+      return TimeProvider.System.GetElapsedTime(timestamp, TimeProvider.System.GetTimestamp());
     }
   }
 
@@ -161,6 +200,11 @@ public sealed class MachineStatusPublisher
   /// <see langword="true"/> when the status was delivered or deliberately suppressed (already delivered,
   /// or superseded by a newer one). <see langword="false"/> when it was not delivered and
   /// <see cref="NeedsRetry"/> now requests it.
+  /// <para>
+  /// A publisher whose session was cancelled answers <see langword="false"/> and does <em>not</em> ask
+  /// for a retry, because retrying can never succeed; a provider should check <see cref="IsSessionDead"/>
+  /// rather than retrying forever.
+  /// </para>
   /// </returns>
   public ValueTask<bool> PublishAsync(MachineStatus status, CancellationToken cancellationToken = default)
   {
@@ -229,6 +273,7 @@ public sealed class MachineStatusPublisher
       _lastPublished = null;
       _lastRequested = null;
       _lastDeliveredAt = null;
+      _lastDeliveredTimestamp = 0;
       _retryPending = false;
     }
   }
@@ -291,14 +336,22 @@ public sealed class MachineStatusPublisher
       await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
       try
       {
-        // Superseded while queued: a newer request owns the transition now, and delivering this older
-        // snapshot would move the host's view of the machine backwards. The session may also have been
-        // cancelled while waiting, which retires this publisher just as surely.
         lock (_stateLock)
         {
+          // The session may also have been cancelled while waiting, which retires this publisher just as
+          // surely. Nothing can ever be delivered again, so the retry request taken at registration is
+          // dropped: a provider that only looks at NeedsRetry would otherwise call RepublishAsync on a
+          // timer forever.
           if (_sessionToken.IsCancellationRequested)
-            return false;
+          {
+            if (sequence == _newestRequested)
+              _retryPending = false;
 
+            return false;
+          }
+
+          // Superseded while queued: a newer request owns the transition now, and delivering this older
+          // snapshot would move the host's view of the machine backwards.
           if (sequence != _newestRequested)
             return true;
         }
@@ -325,6 +378,23 @@ public sealed class MachineStatusPublisher
         }
 
         var sink = _sinkProvider();
+
+        // The selector reads the provider's fields, which a concurrent StopAsync/StartAsync pair rewrites.
+        // Resolving it is not atomic with the guard above: the session can be cancelled and a replacement
+        // session installed while the selector runs, in which case it handed back the *new* session's
+        // sink. Re-checking here, before anything is invoked, closes that window; a cancellation after
+        // this point can only retire the sink this publisher was already entitled to use.
+        lock (_stateLock)
+        {
+          if (_sessionToken.IsCancellationRequested)
+          {
+            if (sequence == _newestRequested)
+              _retryPending = false;
+
+            return false;
+          }
+        }
+
         if (sink is null)
           return false;
 
@@ -352,6 +422,7 @@ public sealed class MachineStatusPublisher
         {
           _lastPublished = status;
           _lastDeliveredAt = DateTime.UtcNow;
+          _lastDeliveredTimestamp = TimeProvider.System.GetTimestamp();
           if (sequence == _newestRequested)
             _retryPending = false;
         }

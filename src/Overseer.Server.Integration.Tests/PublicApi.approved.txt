@@ -228,6 +228,7 @@ class Overseer.Server.Integration.Machines.MachineStatus : System.IEquatable{Ove
   Method set_State(Overseer.Server.Integration.Machines.MachineState value) : System.Void
   Method set_Temperatures(System.Collections.Generic.Dictionary{System.Int32, Overseer.Server.Integration.Machines.MachineTemperatureStatus} value) : System.Void
 class Overseer.Server.Integration.Machines.MachineStatusPublisher
+  Constructor .ctor(System.Func{Overseer.Server.Integration.Machines.IMachineStatusSink} sinkProvider, System.Int32 machineId, Overseer.Server.Integration.IPluginLogger log)
   Constructor .ctor(System.Func{Overseer.Server.Integration.Machines.IMachineStatusSink} sinkProvider, System.Threading.CancellationToken sessionToken, System.Int32 machineId, Overseer.Server.Integration.IPluginLogger log)
   Method DrainAsync(System.Threading.CancellationToken cancellationToken) : System.Threading.Tasks.ValueTask
   Property IsSessionDead : System.Boolean {get;}
@@ -241,12 +242,14 @@ class Overseer.Server.Integration.Machines.MachineStatusPublisher
   Method RefreshAsync(System.Threading.CancellationToken cancellationToken) : System.Threading.Tasks.ValueTask{System.Boolean}
   Method RepublishAsync(System.Threading.CancellationToken cancellationToken) : System.Threading.Tasks.ValueTask{System.Boolean}
   Method Reset() : System.Void
+  Property TimeSinceLastDelivery : System.Nullable{System.TimeSpan} {get;}
   Method get_IsSessionDead() : System.Boolean
   Method get_LastDeliveredAt() : System.Nullable{System.DateTime}
   Method get_LastPublished() : Overseer.Server.Integration.Machines.MachineStatus
   Method get_LastRequested() : Overseer.Server.Integration.Machines.MachineStatus
   Method get_MachineId() : System.Int32
   Method get_NeedsRetry() : System.Boolean
+  Method get_TimeSinceLastDelivery() : System.Nullable{System.TimeSpan}
 class Overseer.Server.Integration.Machines.MachineTemperatureStatus
   Constructor .ctor()
   Property Actual : System.Double {get;set;}
