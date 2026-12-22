@@ -35,13 +35,35 @@ public class MachineStatusPublisherTests
     }
   }
 
+  /// <summary>
+  /// Sink that can be told to reject every publication, modelling a host that is unreachable or a sink
+  /// whose transport failed.
+  /// </summary>
+  sealed class ThrowingSink : IMachineStatusSink
+  {
+    public bool ShouldThrow { get; set; } = true;
+
+    public List<MachineStatus> Delivered { get; } = [];
+
+    public ValueTask PublishAsync(MachineStatus status, CancellationToken cancellationToken = default)
+    {
+      if (ShouldThrow)
+        throw new InvalidOperationException("sink rejected the status");
+
+      lock (Delivered)
+        Delivered.Add(status);
+
+      return default;
+    }
+  }
+
   static MachineStatus Status(MachineState state, int progress = 0) =>
     new() { MachineId = 7, State = state, Progress = progress };
 
   static (MachineStatusPublisher Publisher, ProgrammableSink Sink) Create(Func<MachineStatus, CancellationToken, Task>? gate = null)
   {
     var sink = new ProgrammableSink(gate);
-    return (new MachineStatusPublisher(() => sink, 7), sink);
+    return (new MachineStatusPublisher(() => sink, CancellationToken.None, 7), sink);
   }
 
   static TaskCompletionSource OpenGate() => new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -237,7 +259,7 @@ public class MachineStatusPublisherTests
     // A publication that races teardown must be retried by the next session, not silently lost.
     var running = false;
     var sink = new ProgrammableSink();
-    var publisher = new MachineStatusPublisher(() => running ? sink : null, 7);
+    var publisher = new MachineStatusPublisher(() => running ? sink : null, CancellationToken.None, 7);
 
     Assert.False(await publisher.PublishAsync(Status(MachineState.Operational)));
     Assert.True(publisher.NeedsRetry);
@@ -352,5 +374,217 @@ public class MachineStatusPublisherTests
       // The cache must be a status the sink really received, never one that was dropped as superseded.
       Assert.Contains(sink.Delivered, delivered => delivered.Equals(publisher.LastPublished));
     }
+  }
+
+  [Fact]
+  public async Task A_cancelled_session_never_delivers_even_when_the_sink_selector_is_live_again()
+  {
+    // The provider's sink field is shared across sessions, so a selector that reads it cannot tell an
+    // old publisher that its session is gone: StartAsync installs a new sink and clears the stopped
+    // flag. The session token is the only thing that permanently retires this publisher.
+    IMachineStatusSink? current = new ProgrammableSink();
+    var retiredSink = (ProgrammableSink)current;
+
+    using var session = new CancellationTokenSource();
+    var publisher = new MachineStatusPublisher(() => current, session.Token, 7);
+
+    Assert.True(await publisher.PublishAsync(Status(MachineState.Operational), session.Token));
+    Assert.Single(retiredSink.Delivered);
+
+    // StopAsync cancels the session, then StartAsync installs a replacement sink and clears _stopped.
+    session.Cancel();
+    var liveSink = new ProgrammableSink();
+    current = liveSink;
+
+    Assert.False(await publisher.PublishAsync(Status(MachineState.Idle)));
+    Assert.False(await publisher.PublishOfflineAsync());
+    Assert.False(await publisher.RefreshAsync());
+
+    Assert.True(publisher.IsSessionDead);
+    Assert.Single(retiredSink.Delivered);
+    Assert.Empty(liveSink.Delivered);
+  }
+
+  [Fact]
+  public async Task A_publication_dispatched_before_the_session_was_cancelled_does_not_reach_a_replacement_sink()
+  {
+    // Models the real race: a callback is dispatched, StopAsync cancels the session, and only then does
+    // the callback reach the publisher. It must not deliver into the session that replaced it.
+    var replacement = new ProgrammableSink();
+    using var session = new CancellationTokenSource();
+    var publisher = new MachineStatusPublisher(() => replacement, session.Token, 7);
+
+    session.Cancel();
+    Assert.False(await publisher.PublishAsync(Status(MachineState.Operational), CancellationToken.None));
+    Assert.Empty(replacement.Delivered);
+  }
+
+  [Fact]
+  public async Task A_publication_queued_behind_the_sink_is_dropped_when_the_session_dies_while_it_waits()
+  {
+    // The registration guard cannot cover this: the second publication is already past it and parked on
+    // the gate. The session is cancelled and the sink replaced only while the first publication is held
+    // inside the sink, so the queued one must be retired by the guard inside the gate.
+    var gate = OpenGate();
+    IMachineStatusSink current = new ProgrammableSink(async (_, ct) => await gate.Task.WaitAsync(ct));
+    var firstSink = (ProgrammableSink)current;
+
+    using var session = new CancellationTokenSource();
+    var publisher = new MachineStatusPublisher(() => current, session.Token, 7);
+
+    var first = publisher.PublishAsync(Status(MachineState.Idle, 1), CancellationToken.None);
+    var queued = publisher.PublishAsync(Status(MachineState.Operational, 5), CancellationToken.None);
+    Assert.False(queued.IsCompleted);
+
+    session.Cancel();
+    var replacement = new ProgrammableSink();
+    current = replacement;
+
+    gate.SetResult();
+
+    Assert.True(await first);
+    Assert.False(await queued);
+    Assert.Equal([MachineState.Idle], firstSink.Delivered.Select(s => s.State));
+    Assert.Empty(replacement.Delivered);
+  }
+
+  [Fact]
+  public async Task A_session_cancelled_while_the_sink_is_being_resolved_cannot_deliver()
+  {
+    // The selector reads the provider's fields, so a StopAsync/StartAsync pair can land between the guard
+    // and the call. The selector here performs that restart, which is the worst case: it returns a live
+    // sink belonging to the replacement session.
+    using var session = new CancellationTokenSource();
+    var replacement = new ProgrammableSink();
+    var publisher = new MachineStatusPublisher(
+      () =>
+      {
+        // Cancels and restarts the session *while* the selector runs, which is the window the guard
+        // after the selector exists to close. Removing that guard makes this test fail.
+        session.Cancel();
+        return replacement;
+      },
+      session.Token,
+      7);
+
+    Assert.False(await publisher.PublishAsync(Status(MachineState.Operational), CancellationToken.None));
+    Assert.Empty(replacement.Delivered);
+  }
+
+  [Fact]
+  public async Task A_dead_session_does_not_leave_a_retry_that_can_never_succeed()
+  {
+    // NeedsRetry drives a provider's RepublishAsync timer. A publisher that can never deliver again must
+    // not keep that timer spinning, so a cancelled session answers false without asking for a retry.
+    var gate = OpenGate();
+    IMachineStatusSink current = new ProgrammableSink(async (_, ct) => await gate.Task.WaitAsync(ct));
+
+    using var session = new CancellationTokenSource();
+    var publisher = new MachineStatusPublisher(() => current, session.Token, 7);
+
+    var first = publisher.PublishAsync(Status(MachineState.Idle, 1), CancellationToken.None);
+    var queued = publisher.PublishAsync(Status(MachineState.Operational, 5), CancellationToken.None);
+
+    session.Cancel();
+    gate.SetResult();
+
+    await first;
+    Assert.False(await queued);
+    Assert.True(publisher.IsSessionDead);
+    Assert.False(publisher.NeedsRetry);
+    Assert.True(await publisher.RepublishAsync());
+  }
+
+  [Fact]
+  public async Task TimeSinceLastDelivery_tracks_delivery_on_a_monotonic_clock()
+  {
+    var (publisher, _) = Create();
+
+    Assert.Null(publisher.TimeSinceLastDelivery);
+
+    Assert.True(await publisher.PublishAsync(Status(MachineState.Idle)));
+    await Task.Delay(50);
+    var sinceFirst = publisher.TimeSinceLastDelivery;
+    Assert.NotNull(sinceFirst);
+    Assert.True(sinceFirst > TimeSpan.Zero);
+
+    // A suppressed duplicate must not reset the pacing clock, or chatty unchanged traffic would postpone
+    // the keep-alive forever. If the timestamp were touched here the new value would restart near zero.
+    Assert.True(await publisher.PublishAsync(Status(MachineState.Idle)));
+    Assert.True(publisher.TimeSinceLastDelivery >= sinceFirst);
+  }
+
+  [Fact]
+  public async Task Reset_clears_the_delivery_clock()
+  {
+    var (publisher, _) = Create();
+
+    Assert.True(await publisher.PublishAsync(Status(MachineState.Idle)));
+    Assert.NotNull(publisher.LastDeliveredAt);
+    Assert.NotNull(publisher.TimeSinceLastDelivery);
+
+    publisher.Reset();
+
+    Assert.Null(publisher.LastDeliveredAt);
+    Assert.Null(publisher.TimeSinceLastDelivery);
+  }
+
+#pragma warning disable CS0618 // Pinning the pre-session-token overload kept for contract 2.0 providers.
+  [Fact]
+  public async Task The_sessionless_overload_still_publishes_but_is_never_dead()
+  {
+    // Providers written against contract 2.0 compile against this overload. They keep working; they just
+    // cannot be retired by a restart, which is what the obsolete diagnostic is for.
+    var sink = new ProgrammableSink();
+    var publisher = new MachineStatusPublisher(() => sink, 7);
+
+    Assert.True(await publisher.PublishAsync(Status(MachineState.Operational)));
+    Assert.Single(sink.Delivered);
+    Assert.False(publisher.IsSessionDead);
+  }
+#pragma warning restore CS0618
+
+  [Fact]
+  public async Task LastDeliveredAt_only_advances_when_the_sink_actually_accepted_a_status()
+  {
+    // A provider paces its keep-alive from this value. If a suppressed duplicate moved it, frequent
+    // unchanged frames would postpone RefreshAsync forever and an idle connected machine would look
+    // offline.
+    var (publisher, sink) = Create();
+
+    Assert.Null(publisher.LastDeliveredAt);
+
+    Assert.True(await publisher.PublishAsync(Status(MachineState.Idle)));
+    var firstDelivery = publisher.LastDeliveredAt;
+    Assert.NotNull(firstDelivery);
+    Assert.Single(sink.Delivered);
+
+    // An identical status is suppressed: nothing reaches the sink, so the clock must not move.
+    Assert.True(await publisher.PublishAsync(Status(MachineState.Idle)));
+    Assert.Single(sink.Delivered);
+    Assert.Equal(firstDelivery, publisher.LastDeliveredAt);
+
+    // A real change moves it. Compared inclusively: two deliveries can land inside one clock tick, and
+    // the guarantee is that the value was replaced, not that wall-clock time strictly advanced.
+    Assert.True(await publisher.PublishAsync(Status(MachineState.Operational)));
+    Assert.Equal(2, sink.Delivered.Count);
+    Assert.True(publisher.LastDeliveredAt >= firstDelivery);
+    Assert.NotEqual(firstDelivery, publisher.LastDeliveredAt);
+  }
+
+  [Fact]
+  public async Task LastDeliveredAt_does_not_advance_when_delivery_fails()
+  {
+    var sink = new ThrowingSink();
+    var publisher = new MachineStatusPublisher(() => sink, CancellationToken.None, 7);
+
+    Assert.False(await publisher.PublishAsync(Status(MachineState.Operational)));
+    Assert.Null(publisher.LastDeliveredAt);
+    Assert.True(publisher.NeedsRetry);
+
+    // Once it does get through, the clock moves.
+    sink.ShouldThrow = false;
+    Assert.True(await publisher.RepublishAsync());
+    Assert.NotNull(publisher.LastDeliveredAt);
   }
 }
