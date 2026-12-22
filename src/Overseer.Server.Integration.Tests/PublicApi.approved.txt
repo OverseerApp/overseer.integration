@@ -229,7 +229,7 @@ class Overseer.Server.Integration.Machines.MachineStatus : System.IEquatable{Ove
   Method set_Temperatures(System.Collections.Generic.Dictionary{System.Int32, Overseer.Server.Integration.Machines.MachineTemperatureStatus} value) : System.Void
 class Overseer.Server.Integration.Machines.MachineStatusPublisher
   Constructor .ctor(System.Func{Overseer.Server.Integration.Machines.IMachineStatusSink} sinkProvider, System.Int32 machineId, Overseer.Server.Integration.IPluginLogger log)
-  Constructor .ctor(System.Func{Overseer.Server.Integration.Machines.IMachineStatusSink} sinkProvider, System.Threading.CancellationToken sessionToken, System.Int32 machineId, Overseer.Server.Integration.IPluginLogger log)
+  Constructor .ctor(System.Func{Overseer.Server.Integration.Machines.IMachineStatusSink} sinkProvider, System.Threading.CancellationToken sessionToken, System.Int32 machineId, Overseer.Server.Integration.IPluginLogger log, System.TimeProvider timeProvider)
   Method DrainAsync(System.Threading.CancellationToken cancellationToken) : System.Threading.Tasks.ValueTask
   Property IsSessionDead : System.Boolean {get;}
   Property LastDeliveredAt : System.Nullable{System.DateTime} {get;}

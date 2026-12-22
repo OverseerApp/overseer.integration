@@ -39,6 +39,7 @@ public sealed class MachineStatusPublisher
   readonly SemaphoreSlim _gate = new(1, 1);
   readonly object _stateLock = new();
   readonly CancellationToken _sessionToken;
+  readonly TimeProvider _time;
 
   /// <summary>
   /// Identifies the newest request. Every request takes a fresh value and records its own state under the
@@ -51,7 +52,7 @@ public sealed class MachineStatusPublisher
   MachineStatus? _lastPublished;
   MachineStatus? _lastRequested;
   DateTime? _lastDeliveredAt;
-  long _lastDeliveredTimestamp;
+  long? _lastDeliveredTimestamp;
   bool _retryPending;
 
   /// <param name="sinkProvider">
@@ -65,11 +66,17 @@ public sealed class MachineStatusPublisher
   /// </param>
   /// <param name="machineId">The id stamped onto statuses produced by <see cref="PublishOfflineAsync"/>.</param>
   /// <param name="log">Optional logger used to record failed publications.</param>
+  /// <param name="timeProvider">
+  /// Clock used for the delivery timestamps. Defaults to <see cref="TimeProvider.System"/>; supplying a
+  /// controllable provider lets a test advance time deterministically instead of hoping two reads land
+  /// in different ticks.
+  /// </param>
   public MachineStatusPublisher(
     Func<IMachineStatusSink?> sinkProvider,
     CancellationToken sessionToken,
     int machineId,
-    IPluginLogger? log = null)
+    IPluginLogger? log = null,
+    TimeProvider? timeProvider = null)
   {
     ArgumentNullException.ThrowIfNull(sinkProvider);
 
@@ -77,6 +84,7 @@ public sealed class MachineStatusPublisher
     _sessionToken = sessionToken;
     MachineId = machineId;
     _log = log;
+    _time = timeProvider ?? TimeProvider.System;
   }
 
   /// <summary>
@@ -126,11 +134,21 @@ public sealed class MachineStatusPublisher
   /// timer should call <see cref="RepublishAsync"/> whenever this is set, regardless of whether the
   /// machine is still connected: an <see cref="MachineState.Offline"/> status that failed to publish is
   /// exactly the case where no further status would arrive on its own.
+  /// <para>
+  /// Always <see langword="false"/> once <see cref="IsSessionDead"/> is set. A publication abandoned by
+  /// session cancellation leaves its retry request behind, but a publisher that can never deliver again
+  /// must not keep a provider's retry timer scheduling impossible deliveries.
+  /// </para>
   /// </summary>
   public bool NeedsRetry
   {
     get
     {
+      // Session death wins over the flag: the flag is set optimistically when a request is registered,
+      // and several paths (gate cancellation, cancellation inside the sink) unwind without clearing it.
+      if (_sessionToken.IsCancellationRequested)
+        return false;
+
       lock (_stateLock)
         return _retryPending;
     }
@@ -176,13 +194,13 @@ public sealed class MachineStatusPublisher
       long timestamp;
       lock (_stateLock)
       {
-        if (_lastDeliveredTimestamp is 0)
+        if (_lastDeliveredTimestamp is not { } recorded)
           return null;
 
-        timestamp = _lastDeliveredTimestamp;
+        timestamp = recorded;
       }
 
-      return TimeProvider.System.GetElapsedTime(timestamp, TimeProvider.System.GetTimestamp());
+      return _time.GetElapsedTime(timestamp, _time.GetTimestamp());
     }
   }
 
@@ -230,7 +248,8 @@ public sealed class MachineStatusPublisher
     long generation;
     lock (_stateLock)
     {
-      if (!_retryPending || _lastRequested is null)
+      // Mirrors NeedsRetry: a dead session reports nothing pending, so there is nothing to replay.
+      if (_sessionToken.IsCancellationRequested || !_retryPending || _lastRequested is null)
         return true;
 
       pending = _lastRequested;
@@ -273,7 +292,7 @@ public sealed class MachineStatusPublisher
       _lastPublished = null;
       _lastRequested = null;
       _lastDeliveredAt = null;
-      _lastDeliveredTimestamp = 0;
+      _lastDeliveredTimestamp = null;
       _retryPending = false;
     }
   }
@@ -421,8 +440,8 @@ public sealed class MachineStatusPublisher
         lock (_stateLock)
         {
           _lastPublished = status;
-          _lastDeliveredAt = DateTime.UtcNow;
-          _lastDeliveredTimestamp = TimeProvider.System.GetTimestamp();
+          _lastDeliveredAt = _time.GetUtcNow().UtcDateTime;
+          _lastDeliveredTimestamp = _time.GetTimestamp();
           if (sequence == _newestRequested)
             _retryPending = false;
         }
