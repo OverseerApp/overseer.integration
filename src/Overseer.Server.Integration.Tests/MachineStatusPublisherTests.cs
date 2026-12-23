@@ -623,12 +623,12 @@ public class MachineStatusPublisherTests
     Assert.Single(sink.Delivered);
 
     // An identical status is suppressed: nothing reaches the sink, so the clock must not move.
+    clock.Advance(TimeSpan.FromSeconds(30));
     Assert.True(await publisher.PublishAsync(Status(MachineState.Idle)));
     Assert.Single(sink.Delivered);
     Assert.Equal(firstDelivery, publisher.LastDeliveredAt);
 
     // A real change moves it, and by exactly the amount the clock was advanced.
-    clock.Advance(TimeSpan.FromSeconds(30));
     Assert.True(await publisher.PublishAsync(Status(MachineState.Operational)));
     Assert.Equal(2, sink.Delivered.Count);
     Assert.Equal(firstDelivery!.Value + TimeSpan.FromSeconds(30), publisher.LastDeliveredAt);
