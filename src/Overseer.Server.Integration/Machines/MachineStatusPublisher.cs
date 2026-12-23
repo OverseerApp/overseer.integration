@@ -55,6 +55,19 @@ public sealed class MachineStatusPublisher
   long? _lastDeliveredTimestamp;
   bool _retryPending;
 
+  /// <param name="sinkProvider">Resolves the sink to publish to.</param>
+  /// <param name="sessionToken">The provider's session lifetime token.</param>
+  /// <param name="machineId">The id stamped onto statuses produced by <see cref="PublishOfflineAsync"/>.</param>
+  /// <param name="log">Optional logger used to record failed publications.</param>
+  public MachineStatusPublisher(
+    Func<IMachineStatusSink?> sinkProvider,
+    CancellationToken sessionToken,
+    int machineId,
+    IPluginLogger? log = null)
+    : this(sinkProvider, sessionToken, machineId, log, null)
+  {
+  }
+
   /// <param name="sinkProvider">
   /// Resolves the sink to publish to, or <see langword="null"/> when the provider is not running.
   /// Called once per attempted publication.
@@ -75,8 +88,8 @@ public sealed class MachineStatusPublisher
     Func<IMachineStatusSink?> sinkProvider,
     CancellationToken sessionToken,
     int machineId,
-    IPluginLogger? log = null,
-    TimeProvider? timeProvider = null)
+    IPluginLogger? log,
+    TimeProvider? timeProvider)
   {
     ArgumentNullException.ThrowIfNull(sinkProvider);
 

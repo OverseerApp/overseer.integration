@@ -112,6 +112,19 @@ public class MachineStatusPublisherTests
   }
 
   [Fact]
+  public async Task Four_argument_constructor_honors_the_session_token()
+  {
+    var sink = new ProgrammableSink();
+    using var session = new CancellationTokenSource();
+    var publisher = new MachineStatusPublisher(() => sink, session.Token, 7, null);
+
+    Assert.True(await publisher.PublishAsync(Status(MachineState.Operational)));
+    session.Cancel();
+    Assert.False(await publisher.PublishAsync(Status(MachineState.Offline)));
+    Assert.Single(sink.Delivered);
+  }
+
+  [Fact]
   public async Task Delivers_the_first_status()
   {
     var (publisher, sink) = Create();
@@ -523,7 +536,7 @@ public class MachineStatusPublisherTests
   {
     var clock = new SteppingTimeProvider();
     var sink = new ProgrammableSink();
-    var publisher = new MachineStatusPublisher(() => sink, CancellationToken.None, 7, timeProvider: clock);
+    var publisher = new MachineStatusPublisher(() => sink, CancellationToken.None, 7, log: null, timeProvider: clock);
 
     Assert.Null(publisher.TimeSinceLastDelivery);
 
@@ -613,7 +626,7 @@ public class MachineStatusPublisherTests
     // asserting strict advancement against the system clock would be flaky.
     var clock = new SteppingTimeProvider();
     var sink = new ProgrammableSink();
-    var publisher = new MachineStatusPublisher(() => sink, CancellationToken.None, 7, timeProvider: clock);
+    var publisher = new MachineStatusPublisher(() => sink, CancellationToken.None, 7, log: null, timeProvider: clock);
 
     Assert.Null(publisher.LastDeliveredAt);
 
