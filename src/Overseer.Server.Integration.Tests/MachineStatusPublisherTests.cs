@@ -57,6 +57,29 @@ public class MachineStatusPublisherTests
     }
   }
 
+  /// <summary>
+  /// Clock a test can advance by hand. Wall-clock and monotonic readings move together, so a test can
+  /// assert exact timestamp advancement without depending on how many ticks two consecutive real reads
+  /// happen to land apart.
+  /// </summary>
+  sealed class SteppingTimeProvider : TimeProvider
+  {
+    long _timestamp;
+    DateTimeOffset _utcNow = new(new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+    public override long GetTimestamp() => Volatile.Read(ref _timestamp);
+
+    public override DateTimeOffset GetUtcNow() => _utcNow;
+
+    public void Advance(TimeSpan by)
+    {
+      _utcNow += by;
+      Interlocked.Add(ref _timestamp, by.Ticks);
+    }
+  }
+
   static MachineStatus Status(MachineState state, int progress = 0) =>
     new() { MachineId = 7, State = state, Progress = progress };
 
@@ -86,6 +109,19 @@ public class MachineStatusPublisherTests
 
     start.Release(actions.Length);
     return await Task.WhenAll(workers);
+  }
+
+  [Fact]
+  public async Task Four_argument_constructor_honors_the_session_token()
+  {
+    var sink = new ProgrammableSink();
+    using var session = new CancellationTokenSource();
+    var publisher = new MachineStatusPublisher(() => sink, session.Token, 7, null);
+
+    Assert.True(await publisher.PublishAsync(Status(MachineState.Operational)));
+    session.Cancel();
+    Assert.False(await publisher.PublishAsync(Status(MachineState.Offline)));
+    Assert.Single(sink.Delivered);
   }
 
   [Fact]
@@ -498,20 +534,55 @@ public class MachineStatusPublisherTests
   [Fact]
   public async Task TimeSinceLastDelivery_tracks_delivery_on_a_monotonic_clock()
   {
-    var (publisher, _) = Create();
+    var clock = new SteppingTimeProvider();
+    var sink = new ProgrammableSink();
+    var publisher = new MachineStatusPublisher(() => sink, CancellationToken.None, 7, log: null, timeProvider: clock);
 
     Assert.Null(publisher.TimeSinceLastDelivery);
 
     Assert.True(await publisher.PublishAsync(Status(MachineState.Idle)));
-    await Task.Delay(50);
+    clock.Advance(TimeSpan.FromSeconds(10));
     var sinceFirst = publisher.TimeSinceLastDelivery;
-    Assert.NotNull(sinceFirst);
-    Assert.True(sinceFirst > TimeSpan.Zero);
+    Assert.Equal(TimeSpan.FromSeconds(10), sinceFirst);
 
     // A suppressed duplicate must not reset the pacing clock, or chatty unchanged traffic would postpone
-    // the keep-alive forever. If the timestamp were touched here the new value would restart near zero.
+    // the keep-alive forever. If the timestamp were touched here, the elapsed value would drop back.
     Assert.True(await publisher.PublishAsync(Status(MachineState.Idle)));
-    Assert.True(publisher.TimeSinceLastDelivery >= sinceFirst);
+    clock.Advance(TimeSpan.FromSeconds(5));
+    Assert.Equal(TimeSpan.FromSeconds(15), publisher.TimeSinceLastDelivery);
+  }
+
+  [Fact]
+  public async Task A_dead_session_does_not_request_retries_even_when_cancellation_unwinds_a_publication()
+  {
+    // The providers pass their lifetime token as the per-call token, so session cancellation unwinds a
+    // publication through the cancellation handlers rather than the session guards. Those paths leave the
+    // retry request set, and a publisher that can never deliver again must not keep a retry timer alive.
+    using var session = new CancellationTokenSource();
+    var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    // Deliberately ignores its own cancellation token, which IMachineStatusSink explicitly permits.
+    var sink = new ProgrammableSink(async (_, _) => await release.Task);
+    var publisher = new MachineStatusPublisher(() => sink, session.Token, 7);
+
+    var first = publisher.PublishAsync(Status(MachineState.Idle, 1), session.Token);
+    var queued = publisher.PublishAsync(Status(MachineState.Operational, 5), session.Token);
+
+    session.Cancel();
+    release.SetResult();
+
+    await first;
+    try
+    {
+      await queued;
+    }
+    catch (OperationCanceledException)
+    {
+      // The parked publication unwinds through cancellation rather than the session guards.
+    }
+
+    Assert.True(publisher.IsSessionDead);
+    Assert.False(publisher.NeedsRetry);
+    Assert.True(await publisher.RepublishAsync());
   }
 
   [Fact]
@@ -550,7 +621,12 @@ public class MachineStatusPublisherTests
     // A provider paces its keep-alive from this value. If a suppressed duplicate moved it, frequent
     // unchanged frames would postpone RefreshAsync forever and an idle connected machine would look
     // offline.
-    var (publisher, sink) = Create();
+    //
+    // Driven by a controllable clock: two real deliveries can land inside one DateTime.UtcNow tick, so
+    // asserting strict advancement against the system clock would be flaky.
+    var clock = new SteppingTimeProvider();
+    var sink = new ProgrammableSink();
+    var publisher = new MachineStatusPublisher(() => sink, CancellationToken.None, 7, log: null, timeProvider: clock);
 
     Assert.Null(publisher.LastDeliveredAt);
 
@@ -560,16 +636,15 @@ public class MachineStatusPublisherTests
     Assert.Single(sink.Delivered);
 
     // An identical status is suppressed: nothing reaches the sink, so the clock must not move.
+    clock.Advance(TimeSpan.FromSeconds(30));
     Assert.True(await publisher.PublishAsync(Status(MachineState.Idle)));
     Assert.Single(sink.Delivered);
     Assert.Equal(firstDelivery, publisher.LastDeliveredAt);
 
-    // A real change moves it. Compared inclusively: two deliveries can land inside one clock tick, and
-    // the guarantee is that the value was replaced, not that wall-clock time strictly advanced.
+    // A real change moves it, and by exactly the amount the clock was advanced.
     Assert.True(await publisher.PublishAsync(Status(MachineState.Operational)));
     Assert.Equal(2, sink.Delivered.Count);
-    Assert.True(publisher.LastDeliveredAt >= firstDelivery);
-    Assert.NotEqual(firstDelivery, publisher.LastDeliveredAt);
+    Assert.Equal(firstDelivery!.Value + TimeSpan.FromSeconds(30), publisher.LastDeliveredAt);
   }
 
   [Fact]

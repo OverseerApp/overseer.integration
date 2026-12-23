@@ -172,15 +172,20 @@ public sealed class CustomMachineProvider(IPluginLogger log, Func<HttpClient> ht
     // The session token is what stops a publication dispatched before StopAsync from reaching a
     // replacement session's sink. The lazy selector alone cannot do that: _stopped is cleared again
     // by StartAsync, and sink is overwritten by it too.
-    _publisher = new MachineStatusPublisher(() => _stopped ? null : sink, LifetimeToken, machine.Id, log);
+    var publisher = new MachineStatusPublisher(() => _stopped ? null : sink, LifetimeToken, machine.Id, log);
+    _publisher = publisher;
 
+    // Callbacks must carry *this* session's publisher rather than read `_publisher` when they run. A
+    // disconnect or tick that is delayed until after a restart would otherwise act on the replacement
+    // session — publishing Offline for a machine that has just reconnected. Checking IsSessionDead on the
+    // captured publisher retires such a callback, because only its own session was cancelled.
     _timer?.Dispose();
     _timer = new Timer(intervalMs) { AutoReset = true };
-    _timer.Elapsed += (_, _) => _ = SafePollAsync();
+    _timer.Elapsed += (_, _) => _ = SafePollAsync(publisher);
     _timer.Start();
 
     _stopped = false;
-    _ = SafePollAsync();
+    _ = SafePollAsync(publisher);
     return ValueTask.CompletedTask;
   }
 
@@ -215,12 +220,12 @@ public sealed class CustomMachineProvider(IPluginLogger log, Func<HttpClient> ht
 
   public async ValueTask DisposeAsync() => await StopAsync();
 
-  async Task SafePollAsync()
+  async Task SafePollAsync(MachineStatusPublisher publisher)
   {
     try
     {
-      var publisher = _publisher;
-      if (publisher is null)
+      // A tick that lands after this session was retired must not touch whatever session replaced it.
+      if (publisher.IsSessionDead)
         return;
 
       // Retry anything a previous attempt failed to deliver, even while disconnected: a failed Offline
@@ -240,10 +245,11 @@ public sealed class CustomMachineProvider(IPluginLogger log, Func<HttpClient> ht
     }
   }
 
-  async Task MarkOfflineAsync()
+  async Task MarkOfflineAsync(MachineStatusPublisher publisher)
   {
-    var publisher = _publisher;
-    if (publisher is null)
+    // A disconnect callback delayed until after a restart belongs to a retired session; the machine has
+    // already reconnected under a new publisher, so emitting Offline here would be wrong.
+    if (publisher.IsSessionDead)
       return;
 
     // Drain first so a status captured before the disconnect cannot be delivered after Offline.
@@ -275,6 +281,10 @@ Notes on the polling contract:
   `State = MachineState.Offline` (do not keep re-emitting a stale online status while disconnected).
 - Always pass a provider-lifetime token to the publisher, and cancel it in `StopAsync`. A publication
   that cannot be cancelled is a shutdown hang waiting to happen.
+- Capture the session's `MachineStatusPublisher` in disconnect and timer callbacks instead of reading
+  the provider's `_publisher` field when they run, and bail out when its `IsSessionDead` is set. A
+  callback delayed until after a restart would otherwise act on the *replacement* session — for
+  example, publishing `Offline` for a machine that has just reconnected.
 - Check `NeedsRetry` from your timer and call `RepublishAsync`. A publication that fails while the
   machine is disconnected will never be superseded by a newer status, so without a retry the host keeps
   showing the machine as online for the whole outage.
@@ -321,6 +331,7 @@ Machines support the following optional features:
 - [ ] `IMachineConfigurationProvider` implemented for the same machine type
 - [ ] Statuses are published through the sink, never an event
 - [ ] Statuses go through `MachineStatusPublisher`, constructed with a session token that `StopAsync` cancels
+- [ ] Disconnect and timer callbacks capture their session's publisher and check `IsSessionDead`
 - [ ] `NeedsRetry` is checked from the timer so a failed publication (especially `Offline`) is retried
 - [ ] A keep-alive is paced from `TimeSinceLastDelivery`, so suppressed duplicates cannot postpone it
 - [ ] Timers and sockets are torn down in `StopAsync` / `DisposeAsync`
